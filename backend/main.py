@@ -307,12 +307,17 @@ async def _create_from_uploads(request: Request, db: Connection) -> BundleCreate
                        "or use JSON sample mode.",
             )
         raw = await upload.read()  # in memory only; never written to disk
+        decoded = None
         try:
-            content = raw.decode("utf-8")
-            encoding = "text"
+            decoded = raw.decode("utf-8")
         except UnicodeDecodeError:
-            content = base64.b64encode(raw).decode("ascii")
-            encoding = "base64"
+            decoded = None
+        if decoded is not None and "\x00" not in decoded:
+            # PostgreSQL JSONB cannot store U+0000, so NUL-bearing payloads
+            # (common in PDFs) fall back to base64 like any other binary.
+            content, encoding = decoded, "text"
+        else:
+            content, encoding = base64.b64encode(raw).decode("ascii"), "base64"
         uploads[doc_type] = {
             "filename": upload.filename,
             "content_type": upload.content_type or "application/octet-stream",
