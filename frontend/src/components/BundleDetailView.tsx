@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import { Button } from "@/components/ui/button"
@@ -14,7 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  API_BASE_URL,
+  ApiError,
   getPdfUrl,
   fetchBundleDetail,
   runVerification,
@@ -55,7 +55,7 @@ type Anomaly =
 
 interface BundleDetailViewProps {
   bundleId: string
-  onBack: () => void
+  onBack: (intent?: "upload" | "sample") => void
   onOpenBundle: (bundleId: string) => void
 }
 
@@ -78,6 +78,9 @@ export function BundleDetailView({
 }: BundleDetailViewProps) {
   const [detail, setDetail] = useState<BundleDetail | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [runError, setRunError] = useState<ApiError | null>(null)
+  const [slowRun, setSlowRun] = useState(false)
+  const lastActionRef = useRef<DecisionAction>("APPROVE_VOUCHER")
   const [running, setRunning] = useState(false)
   const [deciding, setDeciding] = useState(false)
   const [decisionError, setDecisionError] = useState<string | null>(null)
@@ -114,24 +117,37 @@ export function BundleDetailView({
     void load()
   }, [load])
 
+  useEffect(() => {
+    if (!running) {
+      setSlowRun(false)
+      return
+    }
+    const timer = setTimeout(() => setSlowRun(true), 3_000)
+    return () => clearTimeout(timer)
+  }, [running])
+
   async function handleRun() {
     setRunning(true)
     setLoadError(null)
+    setRunError(null)
     try {
       await runVerification(bundleId)
       await load()
     } catch (err) {
-      setLoadError(toErrorMessage(err))
+      setRunError(
+        err instanceof ApiError ? err : new ApiError(toErrorMessage(err))
+      )
     } finally {
       setRunning(false)
     }
   }
 
   async function handleDecision(action: DecisionAction) {
+    lastActionRef.current = action
     setDeciding(true)
     setDecisionError(null)
     try {
-      await submitDecision(bundleId, {
+      const saved = await submitDecision(bundleId, {
         action,
         reviewer_name: reviewerName,
         reviewer_note: reviewerNote || undefined,
@@ -140,7 +156,25 @@ export function BundleDetailView({
             ? finalDisputeText || undefined
             : undefined,
       })
-      await load()
+      // Update local state immediately from the recorded decision — no
+      // refetch round trip before the reviewer sees the result.
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: saved.status,
+              hitl_decision: {
+                action: saved.action,
+                reviewer_name: reviewerName,
+                reviewer_note: reviewerNote || null,
+                final_dispute_text:
+                  action === "HOLD_AND_DISPUTE" ? finalDisputeText : null,
+                generated_pdf_url: saved.generated_pdf_url,
+                decided_at: saved.decided_at,
+              },
+            }
+          : prev
+      )
     } catch (err) {
       setDecisionError(toErrorMessage(err))
     } finally {
@@ -151,10 +185,19 @@ export function BundleDetailView({
   if (loadError && !detail) {
     return (
       <main className="mx-auto max-w-5xl px-6 py-10">
-        <Button variant="outline" size="sm" onClick={onBack}>
+        <Button variant="outline" size="sm" onClick={() => onBack()}>
           Kembali
         </Button>
-        <p className="mt-6 text-sm">{loadError}</p>
+        <div className="mt-6 space-y-3 border border-black bg-[#F7F7F7] p-3 text-sm">
+          <p>{loadError}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void load()}
+          >
+            Coba Lagi
+          </Button>
+        </div>
       </main>
     )
   }
@@ -169,9 +212,7 @@ export function BundleDetailView({
 
   const decision = detail.hitl_decision
   const hitlUnlocked = DECIDABLE_STATUSES[detail.status] === true
-  const pdfHref = decision?.generated_pdf_url
-    ? `${API_BASE_URL}${decision.generated_pdf_url}`
-    : getPdfUrl(bundleId)
+  const pdfHref = getPdfUrl(bundleId)
 
   const anomalies: Anomaly[] = detail.line_comparisons
     .filter(
@@ -261,7 +302,7 @@ export function BundleDetailView({
     <main className="mx-auto max-w-6xl px-6 py-10">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-foreground pb-4">
         <div className="flex items-center gap-4">
-          <Button variant="outline" size="sm" onClick={onBack}>
+          <Button variant="outline" size="sm" onClick={() => onBack()}>
             Kembali
           </Button>
           <div>
@@ -299,6 +340,48 @@ export function BundleDetailView({
           </p>
         </div>
       </section>
+
+      {running && slowRun ? (
+        <p className="mt-4 text-sm">
+          Menghubungkan ke server / menjalankan verifikasi... (hingga 60 detik
+          pada cold start)
+        </p>
+      ) : null}
+
+      {runError ? (
+        <div className="mt-4 space-y-3 border border-black bg-[#F7F7F7] p-3 text-sm">
+          <p>{toErrorMessage(runError)}</p>
+          <div className="flex flex-wrap gap-2">
+            {runError.status === 422 ? (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onBack("upload")}
+                >
+                  Unggah Ulang Dokumen
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onBack("sample")}
+                >
+                  Gunakan Sampel Benchmark
+                </Button>
+              </>
+            ) : runError.isNetwork ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={running}
+                onClick={() => void handleRun()}
+              >
+                Coba Lagi
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {anomalyStrip ? <div className="mt-6">{anomalyStrip}</div> : null}
 
@@ -518,7 +601,17 @@ export function BundleDetailView({
               </div>
 
               {decisionError ? (
-                <p className="text-sm">{decisionError}</p>
+                <div className="space-y-3 border border-black bg-[#F7F7F7] p-3 text-sm">
+                  <p>{decisionError}</p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={deciding}
+                    onClick={() => void handleDecision(lastActionRef.current)}
+                  >
+                    Coba Lagi
+                  </Button>
+                </div>
               ) : null}
 
               {decision ? (
@@ -534,7 +627,7 @@ export function BundleDetailView({
                     className="underline"
                     href={pdfHref}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                   >
                     Unduh PDF
                   </a>
@@ -625,7 +718,12 @@ export function BundleDetailView({
       </Dialog>
 
       {loadError && detail ? (
-        <p className="mt-6 text-sm">{loadError}</p>
+        <div className="mt-6 space-y-3 border border-black bg-[#F7F7F7] p-3 text-sm">
+          <p>{loadError}</p>
+          <Button variant="outline" size="sm" onClick={() => void load()}>
+            Coba Lagi
+          </Button>
+        </div>
       ) : null}
     </main>
   )

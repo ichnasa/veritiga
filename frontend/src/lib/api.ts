@@ -1,14 +1,16 @@
 /**
- * VeriTiga API client with an offline demo fallback.
+ * VeriTiga API client.
  *
  * The backend base URL comes from `VITE_API_URL`. Render's `hostport`
  * environment sync produces bare `host:port` values (e.g.
  * `veritiga-api.onrender.com:10000`), so both full URLs and hostport
- * strings are normalized to a browser-reachable origin.
+ * strings are normalized to a browser-reachable origin; empty values
+ * default to the local dev server.
  *
- * When the backend is unreachable (network-level failure), the client
- * switches to the local mock dataset (see `mockData.ts`) so the UI stays
- * usable in local development without a running backend.
+ * The offline demo dataset (`mockData.ts`) is used ONLY when
+ * `VITE_USE_MOCK === "true"`. Real API failures surface as a typed
+ * `ApiError` (HTTP `status` + backend `detail`); requests time out after
+ * 60 seconds so Render Free Tier cold starts do not fail prematurely.
  */
 
 import {
@@ -146,7 +148,7 @@ export interface DecisionResponse {
 
 function normalizeBaseUrl(raw: string | undefined): string {
   if (!raw) {
-    return "http://localhost:8000"
+    return "http://127.0.0.1:8000"
   }
   let value = raw.trim().replace(/\/+$/, "")
   if (!/^https?:\/\//i.test(value)) {
@@ -166,18 +168,62 @@ export function getPdfUrl(bundleId: string): string {
   return `${API_BASE_URL}/api/bundles/${encodeURIComponent(bundleId)}/pdf`
 }
 
+export class ApiError extends Error {
+  /** HTTP status code; undefined for network/timeout failures. */
+  status?: number
+  /** Backend `detail` message (FastAPI JSON error body). */
+  detail?: string
+  /** True for connection failures and aborted timeouts. */
+  isNetwork: boolean
+
+  constructor(
+    message: string,
+    options: { status?: number; detail?: string; isNetwork?: boolean } = {}
+  ) {
+    super(message)
+    this.name = "ApiError"
+    this.status = options.status
+    this.detail = options.detail
+    this.isNetwork = options.isNetwork ?? false
+  }
+}
+
 export function toErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    return error.detail || error.message
+  }
   if (error instanceof Error && error.message) {
     return error.message
   }
   return "Terjadi kesalahan tak terduga."
 }
 
-let usingMockData = false
+const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true"
+const REQUEST_TIMEOUT_MS = 60_000
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, init)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      signal: controller.signal,
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError(
+        "Waktu tunggu 60 detik tercapai — server mungkin sedang cold start.",
+        { isNetwork: true }
+      )
+    }
+    throw new ApiError("Tidak dapat menghubungi server.", { isNetwork: true })
+  } finally {
+    clearTimeout(timer)
+  }
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`
+    let detail: string | undefined
     try {
       const body: unknown = await response.json()
       if (
@@ -186,37 +232,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         "detail" in body &&
         typeof body.detail === "string"
       ) {
+        detail = body.detail
         message = body.detail
       }
     } catch {
       // Body was not JSON — keep the status text.
     }
-    throw new Error(message)
+    throw new ApiError(message, { status: response.status, detail })
   }
   return (await response.json()) as T
 }
 
-async function withMockFallback<T>(
-  live: () => Promise<T>,
-  mock: () => T
-): Promise<T> {
-  if (usingMockData) {
+async function mockAware<T>(live: () => Promise<T>, mock: () => T): Promise<T> {
+  if (USE_MOCK) {
     return mock()
   }
-  try {
-    return await live()
-  } catch (error) {
-    if (error instanceof TypeError) {
-      // Network-level failure (offline / DNS / CORS) — switch to demo mode.
-      usingMockData = true
-      return mock()
-    }
-    throw error
-  }
+  return live()
 }
 
 export async function fetchBundles(): Promise<BundleSummary[]> {
-  return withMockFallback(
+  return mockAware(
     () => request<BundleSummary[]>("/api/bundles"),
     () => summaries()
   )
@@ -225,7 +260,7 @@ export async function fetchBundles(): Promise<BundleSummary[]> {
 export async function fetchBundleDetail(
   bundleId: string
 ): Promise<BundleDetail> {
-  return withMockFallback(
+  return mockAware(
     () => request<BundleDetail>(`/api/bundles/${encodeURIComponent(bundleId)}`),
     () => detail(bundleId)
   )
@@ -234,7 +269,7 @@ export async function fetchBundleDetail(
 export async function createBundleFromSample(
   sampleBundleId: string
 ): Promise<CreateBundleResponse> {
-  return withMockFallback(
+  return mockAware(
     () =>
       request<CreateBundleResponse>("/api/bundles", {
         method: "POST",
@@ -254,7 +289,7 @@ export async function createBundleFromFiles(
   form.append("po_file", poFile)
   form.append("grn_file", grnFile)
   form.append("invoice_file", invoiceFile)
-  return withMockFallback(
+  return mockAware(
     () =>
       request<CreateBundleResponse>("/api/bundles", {
         method: "POST",
@@ -271,7 +306,7 @@ export async function createBundleFromFiles(
 export async function runVerification(
   bundleId: string
 ): Promise<RunSummary> {
-  return withMockFallback(
+  return mockAware(
     () =>
       request<RunSummary>(`/api/bundles/${encodeURIComponent(bundleId)}/run`, {
         method: "POST",
@@ -284,7 +319,7 @@ export async function submitDecision(
   bundleId: string,
   payload: DecisionPayload
 ): Promise<DecisionResponse> {
-  return withMockFallback(
+  return mockAware(
     () =>
       request<DecisionResponse>(
         `/api/bundles/${encodeURIComponent(bundleId)}/decision`,

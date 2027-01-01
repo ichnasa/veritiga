@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
+  ApiError,
   createBundleFromFiles,
   createBundleFromSample,
   toErrorMessage,
@@ -31,22 +32,52 @@ interface FileState {
 
 interface CreateBundleDialogProps {
   onCreated: (bundleId: string) => void
+  /** Open the dialog on a specific tab once (error-recovery intent). */
+  forceOpen?: boolean
+  initialTab?: "sampel" | "unggah"
+  onForceClosed?: () => void
 }
 
-export function CreateBundleDialog({ onCreated }: CreateBundleDialogProps) {
+export function CreateBundleDialog({
+  onCreated,
+  forceOpen = false,
+  initialTab = "sampel",
+  onForceClosed,
+}: CreateBundleDialogProps) {
   const [open, setOpen] = useState(false)
+  const [tab, setTab] = useState<"sampel" | "unggah">(initialTab)
   const [sampleId, setSampleId] = useState("BND-01")
   const [files, setFiles] = useState<FileState>({})
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ApiError | null>(null)
+  const retryRef = useRef<(() => Promise<void>) | null>(null)
+
+  useEffect(() => {
+    if (forceOpen) {
+      setTab(initialTab)
+      setError(null)
+      setOpen(true)
+    }
+  }, [forceOpen, initialTab])
 
   const closeAndReset = () => {
     setOpen(false)
     setFiles({})
     setError(null)
+    onForceClosed?.()
+  }
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next)
+    if (!next) {
+      setFiles({})
+      setError(null)
+      onForceClosed?.()
+    }
   }
 
   async function handleSample() {
+    retryRef.current = handleSample
     setBusy(true)
     setError(null)
     try {
@@ -54,7 +85,10 @@ export function CreateBundleDialog({ onCreated }: CreateBundleDialogProps) {
       closeAndReset()
       onCreated(created.id)
     } catch (err) {
-      setError(toErrorMessage(err))
+      setError(err instanceof ApiError ? err : null)
+      if (!(err instanceof ApiError)) {
+        setError(new ApiError(toErrorMessage(err)))
+      }
     } finally {
       setBusy(false)
     }
@@ -64,6 +98,7 @@ export function CreateBundleDialog({ onCreated }: CreateBundleDialogProps) {
     if (!files.po || !files.grn || !files.invoice) {
       return
     }
+    retryRef.current = handleUpload
     setBusy(true)
     setError(null)
     try {
@@ -75,7 +110,10 @@ export function CreateBundleDialog({ onCreated }: CreateBundleDialogProps) {
       closeAndReset()
       onCreated(created.id)
     } catch (err) {
-      setError(toErrorMessage(err))
+      setError(err instanceof ApiError ? err : null)
+      if (!(err instanceof ApiError)) {
+        setError(new ApiError(toErrorMessage(err)))
+      }
     } finally {
       setBusy(false)
     }
@@ -85,16 +123,7 @@ export function CreateBundleDialog({ onCreated }: CreateBundleDialogProps) {
     "w-full cursor-pointer border border-input bg-background px-3 py-2 text-sm file:mr-3 file:cursor-pointer file:border-0 file:bg-transparent file:p-0 file:text-sm file:font-medium"
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (!next) {
-          setFiles({})
-          setError(null)
-        }
-      }}
-    >
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button>Tambah Bundel</Button>
       </DialogTrigger>
@@ -106,7 +135,7 @@ export function CreateBundleDialog({ onCreated }: CreateBundleDialogProps) {
           </DialogDescription>
         </DialogHeader>
 
-        <Tabs defaultValue="sampel">
+        <Tabs value={tab} onValueChange={(value) => setTab(value as "sampel" | "unggah")}>
           <TabsList>
             <TabsTrigger value="sampel">Pilih Sampel Benchmark</TabsTrigger>
             <TabsTrigger value="unggah">Unggah 3 Dokumen</TabsTrigger>
@@ -186,7 +215,52 @@ export function CreateBundleDialog({ onCreated }: CreateBundleDialogProps) {
           </TabsContent>
         </Tabs>
 
-        {error ? <p className="text-sm">{error}</p> : null}
+        {error ? (
+          <div className="space-y-3 border border-black bg-[#F7F7F7] p-3 text-sm">
+            <p>{toErrorMessage(error)}</p>
+            <div className="flex flex-wrap gap-2">
+              {error.status === 422 ? (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setFiles({})
+                      setError(null)
+                      setTab("unggah")
+                    }}
+                  >
+                    Unggah Ulang Dokumen
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setError(null)
+                      setTab("sampel")
+                    }}
+                  >
+                    Gunakan Sampel Benchmark
+                  </Button>
+                </>
+              ) : error.isNetwork ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    const retry = retryRef.current
+                    if (retry) {
+                      void retry()
+                    }
+                  }}
+                >
+                  Coba Lagi
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </DialogContent>
     </Dialog>
   )

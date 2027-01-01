@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react"
+
 import { CreateBundleDialog } from "@/components/CreateBundleDialog"
 import { Button } from "@/components/ui/button"
 import {
@@ -10,6 +12,9 @@ import {
 } from "@/components/ui/table"
 import { formatIDR } from "@/lib/format"
 import type { BundleSummary } from "@/lib/api"
+import type { CreateIntent } from "@/App"
+
+const SLOW_THRESHOLD_MS = 3_000
 
 interface BundleDashboardProps {
   bundles: BundleSummary[]
@@ -17,6 +22,9 @@ interface BundleDashboardProps {
   error: string | null
   onOpen: (bundleId: string) => void
   onCreated: (bundleId: string) => void
+  autoCreate: CreateIntent | null
+  onCreateConsumed: () => void
+  onRetryLoad: () => void
 }
 
 export function BundleDashboard({
@@ -25,7 +33,21 @@ export function BundleDashboard({
   error,
   onOpen,
   onCreated,
+  autoCreate,
+  onCreateConsumed,
+  onRetryLoad,
 }: BundleDashboardProps) {
+  const [slowLoad, setSlowLoad] = useState(false)
+
+  useEffect(() => {
+    if (!loading) {
+      setSlowLoad(false)
+      return
+    }
+    const timer = setTimeout(() => setSlowLoad(true), SLOW_THRESHOLD_MS)
+    return () => clearTimeout(timer)
+  }, [loading])
+
   const menungguHitl = bundles.filter((b) => b.status === "WAITING_HITL").length
   const totalSelisih = bundles.reduce(
     (sum, b) => sum + b.financial_variance_idr,
@@ -45,7 +67,12 @@ export function BundleDashboard({
             3-Way Matching PO / GRN / Invoice
           </p>
         </div>
-        <CreateBundleDialog onCreated={onCreated} />
+        <CreateBundleDialog
+          onCreated={onCreated}
+          forceOpen={autoCreate !== null}
+          initialTab={autoCreate === "upload" ? "unggah" : "sampel"}
+          onForceClosed={onCreateConsumed}
+        />
       </header>
 
       <section className="mt-8 grid grid-cols-2 gap-y-6 border-b border-border pb-8 sm:grid-cols-4">
@@ -72,9 +99,22 @@ export function BundleDashboard({
       </section>
 
       {error ? (
-        <p className="mt-8 text-sm">{error}</p>
+        <div className="mt-8 space-y-3 border border-black bg-[#F7F7F7] p-3 text-sm">
+          <p>{error}</p>
+          <Button variant="outline" size="sm" onClick={onRetryLoad}>
+            Coba Lagi
+          </Button>
+        </div>
       ) : loading ? (
-        <p className="mt-8 text-sm text-muted-foreground">Memuat daftar bundel…</p>
+        <div className="mt-8 space-y-2">
+          <p className="text-sm text-muted-foreground">Memuat daftar bundel…</p>
+          {slowLoad ? (
+            <p className="text-sm">
+              Menghubungkan ke server / menjalankan verifikasi... (hingga 60
+              detik pada cold start)
+            </p>
+          ) : null}
+        </div>
       ) : (
         <div className="mt-8">
           <Table>
