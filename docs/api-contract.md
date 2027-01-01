@@ -70,7 +70,7 @@ Each extracted document carries a `confidence_score` (1.0 for the fast path; LLM
 
 Totals: `po_total_idr` / `invoice_total_idr` from the documents, `financial_variance_idr` = arithmetic gap + Σ line variances, `payable_amount_idr = max(0, invoice_total_idr − financial_variance_idr)`.
 
-The agent (`services/agent.py`, AI-2) runs **only** when the engine sets `requires_agentic_reasoning` (near-duplicate, missing line, or any flagged line); it records traces to `agent_traces` and drafts the dispute letter.
+The agentic module (`services/agent.py`, AI-2: D-05/D-06) runs **only** when the engine sets `requires_agentic_reasoning` (near-duplicate, missing line, or any flagged line). It exposes three deterministic tools to the OpenCode LLM via function calling — `normalize_uom` (UoM conversion; all IDR arithmetic happens in the tool, never in LLM text), `check_paid_po_history` (exact / revision-pattern / shared-PO duplicate detection), and `draft_dispute` (formal Indonesian dispute letter) — with a hard cap of **5 tool iterations**. Without OpenCode credentials the same tool sequence runs from a deterministic local planner, so the pipeline stays functional. Every tool execution is recorded to `agent_traces` (`step_no`, `tool_name`, `tool_input`, `tool_output`, `reasoning`).
 
 ## Sample Case BND-09 — CV Keramik Indah
 
@@ -260,7 +260,7 @@ Run the pipeline. No request body.
 
 1. Extract the three documents (`extractor.extract_bundle_documents`): structured JSON fast path, or the OpenCode LLM for raw PDFs/images (updates `extracted_docs.confidence_score`).
 2. Deterministic checks (`services/deterministic.py`) against the paid-invoice history (`bundles` with status `APPROVED_VOUCHER`): exact duplicate → `BLOCKED_DUPLICATE` without agent traces; near-duplicate / flagged lines → agent escalation.
-3. The agent (`services/agent.py`) runs only when the engine requests agentic reasoning; it records traces and drafts the dispute letter.
+3. The agentic module (`services/agent.py`) runs only when the engine requests agentic reasoning; it may normalize UoM lines, check paid history, and drafts the dispute letter, recording every tool call as a trace.
 4. `line_comparisons` and `agent_traces` for the bundle are deleted and re-inserted (idempotent re-runs).
 
 ```bash
@@ -351,71 +351,60 @@ curl http://localhost:8000/api/bundles/BND-09
   "agent_traces": [
     {
       "step_no": 1,
-      "tool_name": "compare_three_way",
-      "tool_input": {
-        "bundle_id": "BND-09",
-        "lines_total": 2
-      },
-      "tool_output": {
-        "lines_flagged": 2,
-        "anomalies": []
-      },
-      "reasoning": "Reviewed the deterministic line-by-line comparison and its anomalies.",
-      "created_at": "2027-01-01T17:00:01.137886Z"
-    },
-    {
-      "step_no": 2,
-      "tool_name": "compute_totals",
-      "tool_input": { "bundle_id": "BND-09" },
-      "tool_output": {
-        "po_total_idr": 13600000,
-        "invoice_total_idr": 13760000,
-        "payable_amount_idr": 13430000,
-        "financial_variance_idr": 330000
-      },
-      "reasoning": "Aggregated PO total, invoice total, financial variance, and payable amount.",
-      "created_at": "2027-01-01T17:00:01.137886Z"
-    },
-    {
-      "step_no": 3,
-      "tool_name": "check_duplicate_invoice",
-      "tool_input": { "bundle_id": "BND-09", "invoice_number": "INV/2026/0721" },
-      "tool_output": { "near_duplicate": false, "duplicate_invoice": false },
-      "reasoning": "Checked the invoice against paid history.",
-      "created_at": "2027-01-01T17:00:01.137886Z"
-    },
-    {
-      "step_no": 4,
-      "tool_name": "recommend_decision",
-      "tool_input": { "bundle_id": "BND-09" },
-      "tool_output": { "recommended_action": "HOLD_AND_DISPUTE" },
-      "reasoning": "No duplicate billing detected; the bundle is routed to a human reviewer with a dispute draft.",
-      "created_at": "2027-01-01T17:00:01.137886Z"
-    },
-    {
-      "step_no": 5,
       "tool_name": "draft_dispute",
-      "tool_input": { "bundle_id": "BND-09", "flagged_lines": [1, 2] },
-      "tool_output": { "dispute_draft_chars": 858 },
-      "reasoning": "Drafted a dispute letter for 2 flagged line(s) using the deterministic template (OpenCode LLM not configured).",
-      "created_at": "2027-01-01T17:00:01.137886Z"
+      "tool_input": {
+        "vendor_name": "CV Keramik Indah",
+        "po_number": "PO-2026-0912",
+        "grn_number": "GRN-2026-0588",
+        "invoice_number": "INV/2026/0721",
+        "variance_idr": 330000,
+        "payable_amount_idr": 13430000,
+        "reason_summary": "Baris 1 (Granito 60x60 Ice): jumlah diterima 118 DUS < ditagih 120, selisih Rp170.000; Baris 2 (Homogeneous Tile 40x40 Grey): harga satuan PO Rp42.500 vs invoice Rp44.500, selisih Rp160.000."
+      },
+      "tool_output": {
+        "dispute_draft": "Kepada Yth.\nCV Keramik Indah\n\nPerihal: Sengketa Tagihan Invoice INV/2026/0721\n\n… (full formal letter with totals Rp330.000 / Rp13.430.000)"
+      },
+      "reasoning": "Menyusun draf komplain kepada CV Keramik Indah: selisih Rp330.000, usulan bayar Rp13.430.000.",
+      "created_at": "2027-01-01T18:54:05.506686Z"
     }
   ],
   "hitl_decision": null
 }
 ```
 
-For a near-duplicate bundle (`BND-11`), trace 3 reports `{"near_duplicate": true, "duplicate_invoice": false}` and the agent recommends `REJECT_DUPLICATE`:
+For a near-duplicate bundle (`BND-11`, PO shared with the paid `BND-12`), the agent first queries paid history and then drafts — the line is flagged `NEAR_DUPLICATE` and the bundle stays `WAITING_HITL` for human review:
 
 ```json
-{
-  "step_no": 4,
-  "tool_name": "recommend_decision",
-  "tool_input": { "bundle_id": "BND-11" },
-  "tool_output": { "recommended_action": "REJECT_DUPLICATE" },
-  "reasoning": "The same PO number was already paid under a different invoice — flagging as a potential duplicate billing for the human reviewer."
-}
+[
+  {
+    "step_no": 1,
+    "tool_name": "check_paid_po_history",
+    "tool_input": {
+      "po_number": "PO-2026-1111",
+      "invoice_number": "INV/2026/0910",
+      "vendor_name": "CV Teknik Mandiri",
+      "paid_history": [
+        { "bundle_id": "BND-12", "po_number": "PO-2026-1111", "invoice_number": "INV/2026/0919", "vendor_name": "CV Teknik Mandiri" }
+      ]
+    },
+    "tool_output": {
+      "is_duplicate": false,
+      "matched_bundle_id": "BND-12",
+      "matched_invoice_number": "INV/2026/0919",
+      "reason": "PO PO-2026-1111 sudah pernah dibayar dengan faktur INV/2026/0919 (bundel BND-12); faktur saat ini berbeda — perlu reviu HITL untuk mendeteksi penagihan ganda."
+    },
+    "reasoning": "Anomali POTENTIAL_NEAR_DUPLICATE: memeriksa riwayat pembayaran — PO PO-2026-1111 sudah pernah dibayar dengan faktur INV/2026/0919 (bundel BND-12); faktur saat ini berbeda — perlu reviu HITL untuk mendeteksi penagihan ganda."
+  },
+  {
+    "step_no": 2,
+    "tool_name": "draft_dispute",
+    "tool_input": { "vendor_name": "CV Teknik Mandiri", "po_number": "PO-2026-1111", "grn_number": "GRN-2026-1111", "invoice_number": "INV/2026/0910", "variance_idr": 0, "payable_amount_idr": 12500000, "reason_summary": "PO PO-2026-1111 sudah pernah dibayar dengan faktur INV/2026/0919 (bundel BND-12); faktur saat ini berbeda — perlu reviu HITL untuk mendeteksi penagihan ganda." },
+    "tool_output": { "dispute_draft": "Kepada Yth.\nCV Teknik Mandiri\n\n…" }
+  }
+]
 ```
+
+Invoice numbers that are a paid number plus a revision suffix (e.g. `INV-101` → `INV-101-REV`) make `check_paid_po_history` return `is_duplicate: true` and the bundle ends `BLOCKED_DUPLICATE` without a dispute draft.
 
 After a decision is recorded, `hitl_decision` is populated:
 
@@ -439,11 +428,26 @@ After a decision is recorded, `hitl_decision` is populated:
 | `CLEAN` | Line agrees across PO / GRN / invoice within tolerances. |
 | `QTY_VARIANCE` | `qty_inv` exceeds `qty_grn` beyond `DEFAULT_QTY_TOLERANCE_PCT`; variance = `(qty_inv − qty_grn) × unit_price_po`. |
 | `PRICE_VARIANCE` | Invoice unit price exceeds PO by more than `DEFAULT_PRICE_TOLERANCE_PCT`; variance = `(unit_price_inv − unit_price_po) × qty_inv`. |
-| `UOM_MISMATCH` | Units of measure differ across documents; variance forced to 0 (no cross-unit subtraction). |
+| `UOM_MISMATCH` | Units of measure differ across documents; variance forced to 0 (no cross-unit subtraction). Agent escalation. |
 | `ITEM_NAME_MISMATCH` | Item descriptions differ after trim/lowercase. |
 | `MISSING_LINE` | Line absent from one of the three documents. |
+| `UOM_AND_QTY_SHORTAGE` | Agent flag: the UoM was normalized via `normalize_uom` and the converted GRN quantity falls short of the invoice; `variance_idr = shortage_in_po_uom × unit_price_po`, with the conversion recorded in `agent_normalization_note`. |
+| `NEAR_DUPLICATE` | Agent flag: `check_paid_po_history` matched a paid bundle (shared PO or revision-pattern invoice) on a previously clean line; the reason is stored in `agent_normalization_note`. |
 
 Bundle-level anomalies (not line flags): `DUPLICATE_INVOICE` (exact paid-invoice match → `BLOCKED_DUPLICATE`), `POTENTIAL_NEAR_DUPLICATE` (same PO number, different paid invoice), `ARITHMETIC_ERROR` (invoice total ≠ Σ line totals), `MISSING_LINE`.
+
+**UoM normalization example (BND-04)** — PO/Invoice bill `100 BOX` of *Cat Tembok 25kg Interior (1 Box = 4 pcs)* at Rp185.000/BOX; the GRN records `100 pcs`. The agent extracts factor 4, converts `100 pcs / 4 = 25 BOX`, and finds a 75 BOX shortage:
+
+```json
+{
+  "line_no": 1,
+  "flag_type": "UOM_AND_QTY_SHORTAGE",
+  "variance_idr": 13875000,
+  "agent_normalization_note": "GRN 100 pcs / 4 = 25 BOX; kekurangan 75 BOX terhadap invoice 100 BOX → selisih Rp13.875.000"
+}
+```
+
+Bundle totals after the agent: `financial_variance_idr: 13.875.000`, `payable_amount_idr: 4.625.000`.
 
 ## 7. POST /api/bundles/{bundle_id}/decision
 

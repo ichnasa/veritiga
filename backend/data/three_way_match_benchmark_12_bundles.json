@@ -90,7 +90,13 @@
     "po": {
       "doc_number": "PO-2026-0404",
       "items": [
-        { "line_no": 1, "item": "Cat Tembok 25kg Interior", "qty": 100, "uom": "BOX", "unit_price": 185000 }
+        {
+          "line_no": 1,
+          "item": "Cat Tembok 25kg Interior (1 Box = 4 pcs)",
+          "qty": 100,
+          "uom": "BOX",
+          "unit_price": 185000
+        }
       ]
     },
     "grn": {

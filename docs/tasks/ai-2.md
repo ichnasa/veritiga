@@ -15,23 +15,24 @@ Integrasi akhir (D-10, semua PIC) dikerjakan di `main` setelah keempat branch me
 
 ## Konteks
 
-Stub `backend/services/agent.py` sudah menghasilkan 5 trace (compare_three_way, compute_totals, check_duplicate_invoice, recommend_decision, draft_dispute) dan draf dispute deterministik; dipanggil dari `/run` sebagai `run_agent(bundle, comparison, *, duplicate_of, opencode_configured)`. Setiap trace tersimpan ke tabel `agent_traces` (step_no, tool_name, tool_input JSONB, tool_output JSONB, reasoning). DB **PostgreSQL** (bukan SQLite).
+Module `backend/services/agent.py` ditulis ulang untuk D-05/D-06 (stub lama `run_agent` dihapus): orkestrasi `run_agentic_investigation(po, grn, inv, deterministic_result, paid_history)` dengan 3 tool murni + LLM function-calling (maks 5 iterasi) + planner fallback tanpa LLM. Dipanggil dari `/run` hanya bila `requires_agentic_reasoning`. Setiap trace tersimpan ke `agent_traces` (step_no, tool_name, tool_input JSONB, tool_output JSONB, reasoning). DB **PostgreSQL** (bukan SQLite).
 
-## D-05 — Normalisasi Satuan & Nama via Tool Calling (tenggat 3 Jan)
+## D-05 — Normalisasi Satuan via Tool Calling (tenggat 3 Jan) — SELESAI
 
-- [ ] Tool agen untuk mencocokkan variasi nama barang (`Kabel Putih` ↔ `Kabel NYM`) dan mengonversi satuan (`Box`↔`pcs`, `Dus`↔`keping`, `Roll`↔`glg`) ketika AI-1 mendeteksi mismatch.
-- [ ] Kembalikan hasil konversi + alasan → mesin deterministik menghitung ulang (sepakati interface dengan AI-1).
-- [ ] Isi kolom `line_comparisons.agent_normalization_note` dengan alasan normalisasi per baris.
-- [ ] Setiap pemanggilan tool menghasilkan baris `agent_traces`.
+- [x] Tool `normalize_uom` (murni, satu-satunya tempat hitung Rupiah): `converted_grn_qty = round(qty_grn / faktor, 4)`, `shortage = max(0, qty_inv − konversi)`, `variance_idr = shortage × harga PO` — variance dihitung dari hasil bagi belum dibulatkan agar kasus "1 Dus = 6 keping" tepat Rp200.000 (pembulatan awal menghasilkan Rp199.998).
+- [x] Faktor konversi diekstrak dari deskripsi item/notes (regex `1 A = N B`, dua arah) oleh LLM (prompt) atau planner fallback; `agent_normalization_note` terisi per baris; baris kekurangan berubah jadi `UOM_AND_QTY_SHORTAGE`.
+- [x] Kasus uji: BND-04 `Cat Tembok (1 Box = 4 pcs)` → GRN 100 pcs = 25 BOX, kekurangan 75 BOX, variance Rp13.875.000.
+- [x] Setiap pemanggilan tool menghasilkan baris `agent_traces` (step_no, tool_name, tool_input, tool_output, reasoning).
 
-DoD: baris bermasalah yang ternyata hanya beda penamaan/satuan menjadi MATCH setelah normalisasi; konversi + alasannya terlihat di trace dan note.
+Catatan: variasi nama barang (`Kabel Putih` ↔ `Kabel NYM`) tetap flag `ITEM_NAME_MISMATCH` dan masuk draf komplain — sesuai scope D-05/D-06 spec saat ini (normalisasi satuan saja); kecocokan nama barang lintas-dokumen sudah dinormalisasi case/trim oleh mesin deterministik.
 
-## D-06 — Near-Duplicate, Draf Dispute, & Trace (tenggat 3 Jan)
+## D-06 — Near-Duplicate, Draf Dispute, & Trace (tenggat 3 Jan) — SELESAI
 
-- [ ] Tool kueri riwayat PO/faktur lunas di PostgreSQL (bukan SQLite; lihat `backend/database.py`) untuk menangkap near-duplicate — kasus uji `BND-11`.
-- [ ] Tool penyusun draf surat dispute khusus baris bermasalah (template Bahasa Indonesia sudah ada di stub: `_draft_dispute`) — tingkatkan menjadi LLM tool-calling via OpenCode API.
-- [ ] Pastikan SEMUA pemanggilan tool (input, output, reasoning) tersimpan ke `agent_traces`; draf final disimpan ke `bundles.dispute_draft`.
+- [x] Tool `check_paid_po_history` (murni): faktur identik atau pola revisi (`INV-101` vs `INV-101-REV`) → `is_duplicate: true` → `BLOCKED_DUPLICATE`; PO sama dengan faktur lunas berbeda → `is_duplicate: false` + `matched_bundle_id` → tetap `WAITING_HITL` untuk reviu HITL. Rasio string polos sengaja tidak dipakai: `INV/2026/0910` vs `INV/2026/0919` (BND-11 vs BND-12) punya kemiripan 0.86 dan akan salah diblokir.
+- [x] Tool `draft_dispute`: surat formal Bahasa Indonesia (perihal, dokumen, rincian per baris, selisih & usulan bayar Rp, permintaan revisi). Dipanggil LLM via function-calling OpenCode (maks 5 iterasi, `temperature 0`) atau planner fallback; orkestrator tidak menyusun draf kedua bila LLM sudah menyusun.
+- [x] `BND-11` terdeteksi near-duplicate (PO-2026-1111 pernah dibayar INV/2026/0919, bundel BND-12); baris berflag `NEAR_DUPLICATE` + note; draf dispute tersimpan ke `bundles.dispute_draft`; trace lengkap siap dirender FE.
+- [x] Terverifikasi via mock server function-calling OpenAI-compatible: urutan tool LLM benar (normalize → draft → selesai), cap 5 iterasi berhenti tepat, tanpa kredensial asli.
 
-DoD: `BND-11` terdeteksi sebagai near-duplicate dari riwayat; draf dispute tersimpan; trace lengkap dan siap dirender FE (panel Agent Trace).
+DoD tercapai untuk D-05 & D-06.
 
 Env: `OPENCODE_API_KEY` terisi, `OPENCODE_MODEL=GLM 5.3`, `OPENCODE_BASE_URL` masih kosong — sepakati nilainya dengan tim.

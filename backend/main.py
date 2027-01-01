@@ -415,7 +415,7 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
     paid_history = [
         dict(row)
         for row in db.execute(
-            "SELECT po_number, invoice_number, vendor_name FROM bundles "
+            "SELECT id AS bundle_id, po_number, invoice_number, vendor_name FROM bundles "
             "WHERE status = 'APPROVED_VOUCHER' AND id <> %s",
             (bundle_id,),
         ).fetchall()
@@ -424,43 +424,41 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
         docs["PO"], docs["GRN"], docs["INVOICE"], paid_history
     )
 
-    bundle_ref = {
-        "id": bundle_id,
-        "vendor_name": bundle["vendor_name"],
-        "po_number": bundle["po_number"],
-        "grn_number": bundle["grn_number"],
-        "invoice_number": bundle["invoice_number"],
-    }
+    # Benchmark documents carry no vendor_name; the bundle row does.
+    for doc in docs.values():
+        if not doc.get("vendor_name"):
+            doc["vendor_name"] = bundle["vendor_name"]
+
     if result["requires_agentic_reasoning"]:
-        agent_result = agent.run_agent(
-            bundle_ref,
-            result,
-            opencode_configured=bool(
-                os.environ.get("OPENCODE_API_KEY") and os.environ.get("OPENCODE_BASE_URL")
-            ),
+        agent_result = agent.run_agentic_investigation(
+            docs["PO"], docs["GRN"], docs["INVOICE"], result, paid_history
         )
+        line_rows = agent_result["line_comparisons"]
+        final_status = agent_result["recommended_status"]
+        dispute_draft = agent_result["dispute_draft"]
+        trace_rows = agent_result["agent_traces"]
     else:
-        agent_result = {
-            "status": result["recommended_status"],
-            "dispute_draft": None,
-            "traces": [],
-        }
+        line_rows = result["line_comparisons"]
+        final_status = result["recommended_status"]
+        dispute_draft = None
+        trace_rows = []
+    totals = agent_result if result["requires_agentic_reasoning"] else result
 
     db.execute("DELETE FROM line_comparisons WHERE bundle_id = %s", (bundle_id,))
     db.execute("DELETE FROM agent_traces WHERE bundle_id = %s", (bundle_id,))
 
-    for line in result["line_comparisons"]:
+    for line in line_rows:
         db.execute(
             "INSERT INTO line_comparisons (bundle_id, line_no, item_po, item_grn, item_inv, "
             "qty_po, qty_grn, qty_inv, uom_po, uom_grn, uom_inv, unit_price_po, unit_price_inv, "
-            "variance_idr, flag_type) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "variance_idr, flag_type, agent_normalization_note) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (bundle_id, line["line_no"], line["item_po"], line["item_grn"], line["item_inv"],
              line["qty_po"], line["qty_grn"], line["qty_inv"], line["uom_po"], line["uom_grn"],
              line["uom_inv"], line["unit_price_po"], line["unit_price_inv"], line["variance_idr"],
-             line["flag_type"]),
+             line["flag_type"], line.get("agent_normalization_note")),
         )
-    for trace in agent_result["traces"]:
+    for trace in trace_rows:
         db.execute(
             "INSERT INTO agent_traces (bundle_id, step_no, tool_name, tool_input, tool_output, "
             "reasoning) VALUES (%s, %s, %s, %s, %s, %s)",
@@ -468,30 +466,29 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
              Jsonb(trace["tool_output"]), trace["reasoning"]),
         )
 
-    status = agent_result["status"]
     db.execute(
         "UPDATE bundles SET status = %s, po_total_idr = %s, invoice_total_idr = %s, "
         "financial_variance_idr = %s, payable_amount_idr = %s, dispute_draft = %s, "
         "updated_at = NOW() WHERE id = %s",
-        (status, result["po_total_idr"], result["invoice_total_idr"],
-         result["financial_variance_idr"], result["payable_amount_idr"],
-         agent_result["dispute_draft"], bundle_id),
+        (final_status, totals["po_total_idr"], totals["invoice_total_idr"],
+         totals["financial_variance_idr"], totals["payable_amount_idr"],
+         dispute_draft, bundle_id),
     )
 
     lines_flagged = sum(
         1
-        for line in result["line_comparisons"]
+        for line in line_rows
         if line["flag_type"] not in (None, deterministic.FLAG_CLEAN)
     )
     return RunResponse(
         bundle_id=bundle_id,
-        status=status,
-        lines_total=len(result["line_comparisons"]),
+        status=final_status,
+        lines_total=len(line_rows),
         lines_flagged=lines_flagged,
-        po_total_idr=result["po_total_idr"],
-        invoice_total_idr=result["invoice_total_idr"],
-        financial_variance_idr=result["financial_variance_idr"],
-        payable_amount_idr=result["payable_amount_idr"],
+        po_total_idr=totals["po_total_idr"],
+        invoice_total_idr=totals["invoice_total_idr"],
+        financial_variance_idr=totals["financial_variance_idr"],
+        payable_amount_idr=totals["payable_amount_idr"],
     )
 
 
