@@ -85,11 +85,33 @@ export interface HitlDecision {
   decided_at: string
 }
 
+export interface ExtractedItem {
+  line_no: number
+  item_name: string
+  qty: number
+  uom: string
+  unit_price_idr: number
+}
+
+export interface ExtractedDoc {
+  doc_number: string
+  vendor_name: string
+  notes: string | null
+  total_idr: number
+  confidence_score: number
+  items: ExtractedItem[]
+}
+
 export interface BundleDetail extends BundleSummary {
   dispute_draft: string | null
   line_comparisons: LineComparison[]
   agent_traces: AgentTrace[]
   hitl_decision: HitlDecision | null
+  extracted_docs?: {
+    PO: ExtractedDoc | null
+    GRN: ExtractedDoc | null
+    INVOICE: ExtractedDoc | null
+  }
 }
 
 export interface CreateBundleResponse extends BundleSummary {

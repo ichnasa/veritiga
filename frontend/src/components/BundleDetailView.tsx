@@ -2,6 +2,13 @@ import { useCallback, useEffect, useState } from "react"
 
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -15,6 +22,8 @@ import {
   toErrorMessage,
   type BundleDetail,
   type DecisionAction,
+  type ExtractedDoc,
+  type LineComparison,
 } from "@/lib/api"
 import { formatDateTime, formatIDR } from "@/lib/format"
 
@@ -38,12 +47,35 @@ const ACTION_LABELS: Record<DecisionAction, string> = {
   REJECT_DUPLICATE: "Tolak Duplikat (REJECT_DUPLICATE)",
 }
 
+type WorkspaceTab = "comparison" | "traces" | "hitl"
+
+type Anomaly =
+  | { kind: "line"; line_no: number; flag_type: string }
+  | { kind: "duplicate" }
+
 interface BundleDetailViewProps {
   bundleId: string
   onBack: () => void
+  onOpenBundle: (bundleId: string) => void
 }
 
-export function BundleDetailView({ bundleId, onBack }: BundleDetailViewProps) {
+/** Tool whose trace explains a flagged line (Trace-to-Source navigation). */
+function relatedTraceTool(line: LineComparison): string {
+  const flag = line.flag_type ?? ""
+  if (flag.startsWith("UOM")) {
+    return "normalize_uom"
+  }
+  if (flag === "NEAR_DUPLICATE") {
+    return "check_paid_po_history"
+  }
+  return "draft_dispute"
+}
+
+export function BundleDetailView({
+  bundleId,
+  onBack,
+  onOpenBundle,
+}: BundleDetailViewProps) {
   const [detail, setDetail] = useState<BundleDetail | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
@@ -52,6 +84,11 @@ export function BundleDetailView({ bundleId, onBack }: BundleDetailViewProps) {
   const [reviewerName, setReviewerName] = useState("Staf AP")
   const [reviewerNote, setReviewerNote] = useState("")
   const [finalDisputeText, setFinalDisputeText] = useState("")
+
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("comparison")
+  const [openTraceStep, setOpenTraceStep] = useState<string | undefined>(undefined)
+  const [highlightedLineNo, setHighlightedLineNo] = useState<number | null>(null)
+  const [sourceModalLineNo, setSourceModalLineNo] = useState<number | null>(null)
 
   const load = useCallback(async () => {
     setLoadError(null)
@@ -70,6 +107,10 @@ export function BundleDetailView({ bundleId, onBack }: BundleDetailViewProps) {
   useEffect(() => {
     setDetail(null)
     setDecisionError(null)
+    setActiveTab("comparison")
+    setOpenTraceStep(undefined)
+    setHighlightedLineNo(null)
+    setSourceModalLineNo(null)
     void load()
   }, [load])
 
@@ -132,6 +173,90 @@ export function BundleDetailView({ bundleId, onBack }: BundleDetailViewProps) {
     ? `${API_BASE_URL}${decision.generated_pdf_url}`
     : getPdfUrl(bundleId)
 
+  const anomalies: Anomaly[] = detail.line_comparisons
+    .filter(
+      (line) => line.flag_type !== null && line.flag_type !== "CLEAN"
+    )
+    .map((line) => ({
+      kind: "line" as const,
+      line_no: line.line_no,
+      flag_type: line.flag_type as string,
+    }))
+  if (detail.status === "BLOCKED_DUPLICATE") {
+    anomalies.push({ kind: "duplicate" })
+  }
+
+  const findTrace = (toolName: string) =>
+    detail.agent_traces.find((trace) => trace.tool_name === toolName)
+
+  function focusLine(lineNo: number) {
+    setActiveTab("comparison")
+    setHighlightedLineNo(lineNo)
+    requestAnimationFrame(() => {
+      document
+        .getElementById(`line-row-${lineNo}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" })
+    })
+  }
+
+  function openTraceFor(toolName: string) {
+    setActiveTab("traces")
+    const trace = findTrace(toolName)
+    setOpenTraceStep(trace ? String(trace.step_no) : undefined)
+  }
+
+  function handleAnomaly(anomaly: Anomaly) {
+    if (anomaly.kind === "line") {
+      focusLine(anomaly.line_no)
+      return
+    }
+    const trace = findTrace("check_paid_po_history")
+    setActiveTab("traces")
+    setOpenTraceStep(trace ? String(trace.step_no) : undefined)
+  }
+
+  function handleRowTrace(line: LineComparison) {
+    openTraceFor(relatedTraceTool(line))
+  }
+
+  const matchedHistoricalBundle = detail.agent_traces
+    .map((trace) => {
+      const output = trace.tool_output as { matched_bundle_id?: unknown }
+      return typeof output?.matched_bundle_id === "string"
+        ? output.matched_bundle_id
+        : null
+    })
+    .find((id): id is string => id !== null)
+
+  const anomalyStrip = (anomalies.length > 0) ? (
+    <div className="border border-black bg-[#F7F7F7] p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm">
+          Terdeteksi {anomalies.length} Anomali:
+        </span>
+        {anomalies.map((anomaly) => (
+          <Button
+            key={anomaly.kind === "line" ? `line-${anomaly.line_no}` : "duplicate"}
+            variant="outline"
+            size="sm"
+            onClick={() => handleAnomaly(anomaly)}
+          >
+            {anomaly.kind === "line"
+              ? `Baris #${anomaly.line_no} · ${anomaly.flag_type} ->`
+              : "Duplikat · Cek Riwayat ->"}
+          </Button>
+        ))}
+      </div>
+    </div>
+  ) : null
+
+  const sourceDocs: Array<{ label: string; doc: ExtractedDoc | null | undefined }> = [
+    { label: "PO", doc: detail.extracted_docs?.PO },
+    { label: "GRN", doc: detail.extracted_docs?.GRN },
+    { label: "INVOICE", doc: detail.extracted_docs?.INVOICE },
+  ]
+  const sourceLine = sourceModalLineNo
+
   return (
     <main className="mx-auto max-w-6xl px-6 py-10">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-foreground pb-4">
@@ -175,14 +300,20 @@ export function BundleDetailView({ bundleId, onBack }: BundleDetailViewProps) {
         </div>
       </section>
 
-      <Tabs defaultValue="perbandingan" className="mt-8">
+      {anomalyStrip ? <div className="mt-6">{anomalyStrip}</div> : null}
+
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => setActiveTab(value as WorkspaceTab)}
+        className="mt-6"
+      >
         <TabsList>
-          <TabsTrigger value="perbandingan">Perbandingan 3-Way</TabsTrigger>
-          <TabsTrigger value="jejak">Jejak Agen (Agent Traces)</TabsTrigger>
+          <TabsTrigger value="comparison">Perbandingan 3-Way</TabsTrigger>
+          <TabsTrigger value="traces">Jejak Agen (Agent Traces)</TabsTrigger>
           <TabsTrigger value="hitl">Keputusan HITL & Output</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="perbandingan" className="pt-6">
+        <TabsContent value="comparison" className="pt-6">
           <Table>
             <TableHeader>
               <TableRow className="border-foreground">
@@ -193,70 +324,111 @@ export function BundleDetailView({ bundleId, onBack }: BundleDetailViewProps) {
                 <TableHead className="text-right">Harga PO vs INV</TableHead>
                 <TableHead className="text-right">Selisih (IDR)</TableHead>
                 <TableHead>Flag</TableHead>
-                <TableHead>Catatan Normalisasi Agen</TableHead>
+                <TableHead>Catatan Agen</TableHead>
+                <TableHead className="text-right">Aksi</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {detail.line_comparisons.length === 0 ? (
                 <TableRow>
                   <TableCell
-                    colSpan={8}
+                    colSpan={9}
                     className="py-8 text-center text-sm text-muted-foreground"
                   >
                     Belum ada perbandingan. Jalankan verifikasi terlebih dahulu.
                   </TableCell>
                 </TableRow>
               ) : (
-                detail.line_comparisons.map((line) => (
-                  <TableRow key={line.line_no}>
-                    <TableCell className="text-sm">
-                      {line.item_po ?? "—"}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {line.qty_po ?? "—"} {line.uom_po ?? ""}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {line.qty_grn ?? "—"} {line.uom_grn ?? ""}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {line.qty_inv ?? "—"} {line.uom_inv ?? ""}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {line.unit_price_po != null
-                        ? formatIDR(line.unit_price_po)
-                        : "—"}
-                      {" → "}
-                      {line.unit_price_inv != null
-                        ? formatIDR(line.unit_price_inv)
-                        : "—"}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {formatIDR(line.variance_idr)}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs uppercase">
-                      {line.flag_type ?? "—"}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      {line.agent_normalization_note ?? "—"}
-                    </TableCell>
-                  </TableRow>
-                ))
+                detail.line_comparisons.map((line) => {
+                  const flagged =
+                    line.flag_type !== null && line.flag_type !== "CLEAN"
+                  const highlighted = highlightedLineNo === line.line_no
+                  return (
+                    <TableRow
+                      key={line.line_no}
+                      id={`line-row-${line.line_no}`}
+                      className={
+                        highlighted
+                          ? "bg-[#F7F7F7] outline outline-2 outline-black"
+                          : undefined
+                      }
+                    >
+                      <TableCell className="text-sm">
+                        {line.item_po ?? "—"}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs tabular-nums">
+                        {line.qty_po ?? "—"} {line.uom_po ?? ""}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs tabular-nums">
+                        {line.qty_grn ?? "—"} {line.uom_grn ?? ""}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs tabular-nums">
+                        {line.qty_inv ?? "—"} {line.uom_inv ?? ""}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs tabular-nums">
+                        {line.unit_price_po != null
+                          ? formatIDR(line.unit_price_po)
+                          : "—"}
+                        {" → "}
+                        {line.unit_price_inv != null
+                          ? formatIDR(line.unit_price_inv)
+                          : "—"}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs tabular-nums">
+                        {formatIDR(line.variance_idr)}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs uppercase">
+                        {line.flag_type ?? "—"}
+                      </TableCell>
+                      <TableCell className="max-w-56 text-xs">
+                        {line.agent_normalization_note ?? "—"}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {flagged ? (
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleRowTrace(line)}
+                            >
+                              Jejak Agen
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setSourceModalLineNo(line.line_no)}
+                            >
+                              Lihat Sumber
+                            </Button>
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })
               )}
             </TableBody>
           </Table>
         </TabsContent>
 
-        <TabsContent value="jejak" className="pt-6">
+        <TabsContent value="traces" className="pt-6">
           {detail.agent_traces.length === 0 ? (
             <p className="py-6 text-sm text-muted-foreground">
               Tidak ada eskalasi agen AI (diselesaikan mesin deterministik).
             </p>
           ) : (
-            <Accordion type="multiple">
+            <Accordion
+              type="single"
+              collapsible
+              value={openTraceStep}
+              onValueChange={(value) => setOpenTraceStep(value || undefined)}
+            >
               {detail.agent_traces.map((trace) => (
                 <AccordionItem
                   key={trace.step_no}
-                  value={`langkah-${trace.step_no}`}
+                  value={String(trace.step_no)}
                 >
                   <AccordionTrigger>
                     <span className="flex flex-col items-start gap-1 pr-4">
@@ -299,6 +471,8 @@ export function BundleDetailView({ bundleId, onBack }: BundleDetailViewProps) {
             </p>
           ) : (
             <div className="max-w-xl space-y-4">
+              {anomalyStrip ? <div>{anomalyStrip}</div> : null}
+
               <label className="block space-y-2">
                 <span className="text-sm text-muted-foreground">
                   Nama Reviewer (reviewer_name)
@@ -370,6 +544,85 @@ export function BundleDetailView({ bundleId, onBack }: BundleDetailViewProps) {
           )}
         </TabsContent>
       </Tabs>
+
+      <Dialog
+        open={sourceLine !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSourceModalLineNo(null)
+          }
+        }}
+      >
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>
+              Bukti Dokumen Sumber{sourceLine !== null ? ` — Baris #${sourceLine}` : ""}
+            </DialogTitle>
+            <DialogDescription>
+              Kutipan PO, GRN, dan Invoice untuk baris yang ditandai.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {sourceDocs.map(({ label, doc }) => (
+              <div key={label} className="border border-border p-3">
+                <p className="font-mono text-xs uppercase">{label}</p>
+                {doc ? (
+                  <div className="mt-2 space-y-1 text-xs">
+                    <p className="font-mono">{doc.doc_number}</p>
+                    <p className="text-muted-foreground">{doc.vendor_name}</p>
+                    {doc.notes ? (
+                      <p className="text-muted-foreground">{doc.notes}</p>
+                    ) : null}
+                    {(() => {
+                      const item = doc.items.find(
+                        (entry) => entry.line_no === sourceLine
+                      )
+                      if (!item) {
+                        return (
+                          <p className="pt-2 text-muted-foreground">
+                            Baris tidak ditemukan pada dokumen ini.
+                          </p>
+                        )
+                      }
+                      return (
+                        <div className="mt-2 space-y-1 border-t border-border pt-2">
+                          <p className="text-sm">{item.item_name}</p>
+                          <p className="font-mono tabular-nums">
+                            {item.qty} {item.uom}
+                          </p>
+                          <p className="font-mono tabular-nums">
+                            {item.unit_price_idr > 0
+                              ? formatIDR(item.unit_price_idr)
+                              : "—"}
+                          </p>
+                        </div>
+                      )
+                    })()}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Dokumen mentah — belum terekstrak menjadi JSON terstruktur.
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {matchedHistoricalBundle ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSourceModalLineNo(null)
+                onOpenBundle(matchedHistoricalBundle)
+              }}
+            >
+              Buka Bundel Historis ({matchedHistoricalBundle})
+            </Button>
+          ) : null}
+        </DialogContent>
+      </Dialog>
 
       {loadError && detail ? (
         <p className="mt-6 text-sm">{loadError}</p>

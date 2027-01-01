@@ -42,7 +42,11 @@ export default function App() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       {selectedId ? (
-        <BundleDetailView bundleId={selectedId} onBack={handleBack} />
+        <BundleDetailView
+          bundleId={selectedId}
+          onBack={handleBack}
+          onOpenBundle={setSelectedId}
+        />
       ) : (
         <BundleDashboard
           bundles={bundles}

@@ -1,12 +1,11 @@
 /**
  * Local demo dataset used when the backend is unreachable.
  *
- * Three benchmark bundles cover the main UI states:
- * - BND-01: clean 3-way match (no agent traces) — engine-only resolution.
- * - BND-09: quantity + price mismatch with agent traces and a dispute draft.
- * - BND-11: near-duplicate of a paid invoice — blocked by the agent.
- *
- * Values follow docs/api-contract.md (BND-09 is the documented sample case).
+ * Records mirror the live API contract (docs/api-contract.md), including
+ * `extracted_docs`, `line_comparisons`, `agent_traces`, and `dispute_draft`:
+ * - BND-01 — clean bundle (no agent escalation)
+ * - BND-09 — UoM mismatch, agent-normalized (1 Dus = 6 keping)
+ * - BND-11 — near-duplicate of the paid BND-12 (human review)
  */
 
 import type {
@@ -52,7 +51,7 @@ const bnd01: BundleDetail = {
       unit_price_po: 52000,
       unit_price_inv: 52000,
       variance_idr: 0,
-      flag_type: "MATCH",
+      flag_type: "CLEAN",
       agent_normalization_note: null,
     },
     {
@@ -69,29 +68,69 @@ const bnd01: BundleDetail = {
       unit_price_po: 52000,
       unit_price_inv: 52000,
       variance_idr: 0,
-      flag_type: "MATCH",
+      flag_type: "CLEAN",
       agent_normalization_note: null,
     },
   ],
   agent_traces: [],
   hitl_decision: null,
+  extracted_docs: {
+    PO: {
+      doc_number: "PO-2026-0101",
+      vendor_name: "PT Sinar Abadi Sejahtera",
+      notes: null,
+      total_idr: 18200000,
+      confidence_score: 1.0,
+      items: [
+        { line_no: 1, item_name: "Keramik Lantai 40x40 Putih", qty: 200, uom: "BOX", unit_price_idr: 52000 },
+        { line_no: 2, item_name: "Keramik Lantai 40x40 Abu", qty: 150, uom: "BOX", unit_price_idr: 52000 },
+      ],
+    },
+    GRN: {
+      doc_number: "GRN-2026-0101",
+      vendor_name: "PT Sinar Abadi Sejahtera",
+      notes: null,
+      total_idr: 0,
+      confidence_score: 1.0,
+      items: [
+        { line_no: 1, item_name: "Keramik Lantai 40x40 Putih", qty: 200, uom: "BOX", unit_price_idr: 0 },
+        { line_no: 2, item_name: "Keramik Lantai 40x40 Abu", qty: 150, uom: "BOX", unit_price_idr: 0 },
+      ],
+    },
+    INVOICE: {
+      doc_number: "INV/2026/0101",
+      vendor_name: "PT Sinar Abadi Sejahtera",
+      notes: null,
+      total_idr: 18200000,
+      confidence_score: 1.0,
+      items: [
+        { line_no: 1, item_name: "Keramik Lantai 40x40 Putih", qty: 200, uom: "BOX", unit_price_idr: 52000 },
+        { line_no: 2, item_name: "Keramik Lantai 40x40 Abu", qty: 150, uom: "BOX", unit_price_idr: 52000 },
+      ],
+    },
+  },
 }
 
 const bnd09DisputeDraft = [
-  "Kepada Yth. CV Keramik Indah,",
+  "Kepada Yth.",
+  "CV Keramik Indah",
   "",
-  "Dengan ini kami sampaikan hasil pencocokan tiga arah (3-way match) atas dokumen berikut:",
+  "Perihal: Sengketa Tagihan Invoice INV/2026/0721",
+  "",
+  "Dengan hormat,",
+  "",
+  "Berdasarkan hasil pencocokan tiga arah (3-way match) atas dokumen berikut:",
   "- Purchase Order: PO-2026-0912",
   "- Goods Received Note: GRN-2026-0588",
   "- Invoice: INV/2026/0721",
   "",
-  "Ditemukan ketidaksesuaian pada item berikut:",
-  "- Baris 1 (Granito 60x60 Ice): jumlah tidak sesuai (PO: 120 DUS, GRN: 118, Invoice: 120)",
-  "- Baris 2 (Homogeneous Tile 40x40 Grey): harga satuan tidak sesuai (PO: Rp42.500, Invoice: Rp44.500, selisih: Rp160.000)",
+  "kami menemukan ketidaksesuaian dengan rincian berikut:",
+  "Baris 1 (Keramik 40x40 Putih (1 Dus = 6 keping)): satuan berbeda Dus vs keping — GRN 280 keping / 6 = 46.6667 Dus; kekurangan 3.3333 Dus terhadap invoice 50 Dus → selisih Rp200.000.",
   "",
-  "Nilai sesuai PO: Rp13.600.000; total invoice: Rp13.760.000; selisih: Rp160.000.",
+  "Total selisih nilai tagihan: Rp200.000",
+  "Nilai yang kami usulkan untuk dibayarkan: Rp2.800.000",
   "",
-  "Sebagaimana ketentuan PO, mohon koreksi tagihan atau konfirmasi atas selisih di atas. Setelah koreksi diterima, kami akan memproses pembayaran sesuai jumlah barang yang diterima dan harga yang disepakati (indikasi nilai bayar: Rp13.430.000).",
+  "Sehubungan dengan hal di atas, kami menahan pembayaran atas invoice tersebut sampai menerima koreksi tagihan atau konfirmasi tertulis dari pihak Anda. Mohon kirimkan revisi invoice apabila terdapat kesalahan penagihan.",
   "",
   "Hormat kami,",
   "Tim Accounts Payable",
@@ -105,106 +144,110 @@ const bnd09: BundleDetail = {
   grn_number: "GRN-2026-0588",
   invoice_number: "INV/2026/0721",
   status: "WAITING_HITL",
-  po_total_idr: 13600000,
-  invoice_total_idr: 13760000,
-  financial_variance_idr: 160000,
-  payable_amount_idr: 13430000,
+  po_total_idr: 3000000,
+  invoice_total_idr: 3000000,
+  financial_variance_idr: 200000,
+  payable_amount_idr: 2800000,
   created_at: iso(1),
   updated_at: iso(5),
   dispute_draft: bnd09DisputeDraft,
   line_comparisons: [
     {
       line_no: 1,
-      item_po: "Granito 60x60 Ice",
-      item_grn: "Granito 60x60 Ice",
-      item_inv: "Granito 60x60 Ice",
-      qty_po: 120,
-      qty_grn: 118,
-      qty_inv: 120,
-      uom_po: "DUS",
-      uom_grn: "DUS",
-      uom_inv: "DUS",
-      unit_price_po: 85000,
-      unit_price_inv: 85000,
-      variance_idr: 0,
-      flag_type: "QTY_MISMATCH",
-      agent_normalization_note: null,
-    },
-    {
-      line_no: 2,
-      item_po: "Homogeneous Tile 40x40 Grey",
-      item_grn: "Homogeneous Tile 40x40 Grey",
-      item_inv: "Homogeneous Tile 40x40 Grey",
-      qty_po: 80,
-      qty_grn: 80,
-      qty_inv: 80,
-      uom_po: "BOX",
-      uom_grn: "BOX",
-      uom_inv: "BOX",
-      unit_price_po: 42500,
-      unit_price_inv: 44500,
-      variance_idr: 160000,
-      flag_type: "PRICE_MISMATCH",
-      agent_normalization_note: null,
+      item_po: "Keramik 40x40 Putih (1 Dus = 6 keping)",
+      item_grn: "Keramik 40x40 Putih",
+      item_inv: "Keramik 40x40 Putih (1 Dus = 6 keping)",
+      qty_po: 50,
+      qty_grn: 280,
+      qty_inv: 50,
+      uom_po: "Dus",
+      uom_grn: "keping",
+      uom_inv: "Dus",
+      unit_price_po: 60000,
+      unit_price_inv: 60000,
+      variance_idr: 200000,
+      flag_type: "UOM_AND_QTY_SHORTAGE",
+      agent_normalization_note:
+        "GRN 280 keping / 6 = 46.6667 Dus; kekurangan 3.3333 Dus terhadap invoice 50 Dus → selisih Rp200.000",
     },
   ],
   agent_traces: [
     {
       step_no: 1,
-      tool_name: "compare_three_way",
+      tool_name: "normalize_uom",
       tool_input: {
-        bundle_id: "BND-09",
-        qty_tolerance_pct: 0,
-        price_tolerance_pct: 1,
+        qty_po: 50.0,
+        uom_po: "Dus",
+        qty_grn: 280.0,
+        uom_grn: "keping",
+        qty_inv: 50.0,
+        uom_inv: "Dus",
+        unit_price_po: 60000,
+        conversion_factor: 6.0,
       },
-      tool_output: { lines_total: 2, lines_flagged: 2 },
+      tool_output: {
+        converted_grn_qty: 46.6667,
+        shortage_in_po_uom: 3.3333,
+        variance_idr: 200000,
+        normalization_note:
+          "GRN 280 keping / 6 = 46.6667 Dus; kekurangan 3.3333 Dus terhadap invoice 50 Dus → selisih Rp200.000",
+      },
       reasoning:
-        "Matched PO, GRN, and invoice lines by line number and applied the price and quantity tolerances.",
+        "Baris 1: satuan Dus vs keping; faktor konversi 6 dari deskripsi — GRN setara 46.6667 Dus, kekurangan 3.3333, selisih Rp200.000.",
       created_at: iso(5),
     },
     {
       step_no: 2,
-      tool_name: "compute_totals",
-      tool_input: { bundle_id: "BND-09" },
-      tool_output: {
-        po_total_idr: 13600000,
-        invoice_total_idr: 13760000,
-        payable_amount_idr: 13430000,
-        financial_variance_idr: 160000,
-      },
-      reasoning:
-        "Aggregated line amounts into PO total, invoice total, financial variance, and payable amount.",
-      created_at: iso(5),
-    },
-    {
-      step_no: 3,
-      tool_name: "check_duplicate_invoice",
-      tool_input: { bundle_id: "BND-09", invoice_number: "INV/2026/0721" },
-      tool_output: { duplicate_of: null },
-      reasoning:
-        "Checked the invoice number against all other bundles. No duplicate found.",
-      created_at: iso(5),
-    },
-    {
-      step_no: 4,
-      tool_name: "recommend_decision",
-      tool_input: { bundle_id: "BND-09" },
-      tool_output: { recommended_action: "HOLD_AND_DISPUTE" },
-      reasoning:
-        "No duplicate invoice found; the bundle is routed to a human reviewer with a dispute draft.",
-      created_at: iso(5),
-    },
-    {
-      step_no: 5,
       tool_name: "draft_dispute",
-      tool_input: { bundle_id: "BND-09", flagged_lines: [1, 2] },
-      tool_output: { dispute_draft_chars: 827 },
+      tool_input: {
+        vendor_name: "CV Keramik Indah",
+        po_number: "PO-2026-0912",
+        grn_number: "GRN-2026-0588",
+        invoice_number: "INV/2026/0721",
+        variance_idr: 200000,
+        payable_amount_idr: 2800000,
+        reason_summary:
+          "Baris 1 (Keramik 40x40 Putih (1 Dus = 6 keping)): satuan berbeda Dus vs keping — GRN 280 keping / 6 = 46.6667 Dus; kekurangan 3.3333 Dus terhadap invoice 50 Dus → selisih Rp200.000.",
+      },
+      tool_output: { dispute_draft: bnd09DisputeDraft },
       reasoning:
-        "Drafted a dispute letter for 2 flagged line(s) using the deterministic template (OpenCode LLM not configured).",
+        "Menyusun draf komplain kepada CV Keramik Indah: selisih Rp200.000, usulan bayar Rp2.800.000.",
       created_at: iso(5),
     },
   ],
   hitl_decision: null,
+  extracted_docs: {
+    PO: {
+      doc_number: "PO-2026-0912",
+      vendor_name: "CV Keramik Indah",
+      notes: null,
+      total_idr: 3000000,
+      confidence_score: 1.0,
+      items: [
+        { line_no: 1, item_name: "Keramik 40x40 Putih (1 Dus = 6 keping)", qty: 50, uom: "Dus", unit_price_idr: 60000 },
+      ],
+    },
+    GRN: {
+      doc_number: "GRN-2026-0588",
+      vendor_name: "CV Keramik Indah",
+      notes: null,
+      total_idr: 0,
+      confidence_score: 1.0,
+      items: [
+        { line_no: 1, item_name: "Keramik 40x40 Putih", qty: 280, uom: "keping", unit_price_idr: 0 },
+      ],
+    },
+    INVOICE: {
+      doc_number: "INV/2026/0721",
+      vendor_name: "CV Keramik Indah",
+      notes: null,
+      total_idr: 3000000,
+      confidence_score: 1.0,
+      items: [
+        { line_no: 1, item_name: "Keramik 40x40 Putih (1 Dus = 6 keping)", qty: 50, uom: "Dus", unit_price_idr: 60000 },
+      ],
+    },
+  },
 }
 
 const bnd11: BundleDetail = {
@@ -214,14 +257,37 @@ const bnd11: BundleDetail = {
   po_number: "PO-2026-1111",
   grn_number: "GRN-2026-1111",
   invoice_number: "INV/2026/0910",
-  status: "BLOCKED_DUPLICATE",
+  status: "WAITING_HITL",
   po_total_idr: 12500000,
   invoice_total_idr: 12500000,
   financial_variance_idr: 0,
   payable_amount_idr: 12500000,
   created_at: iso(2),
   updated_at: iso(6),
-  dispute_draft: null,
+  dispute_draft: [
+    "Kepada Yth.",
+    "CV Teknik Mandiri",
+    "",
+    "Perihal: Sengketa Tagihan Invoice INV/2026/0910",
+    "",
+    "Dengan hormat,",
+    "",
+    "Berdasarkan hasil pencocokan tiga arah (3-way match) atas dokumen berikut:",
+    "- Purchase Order: PO-2026-1111",
+    "- Goods Received Note: GRN-2026-1111",
+    "- Invoice: INV/2026/0910",
+    "",
+    "kami menemukan ketidaksesuaian dengan rincian berikut:",
+    "PO PO-2026-1111 sudah pernah dibayar dengan faktur INV/2026/0919 (bundel BND-12); faktur saat ini berbeda — perlu reviu HITL untuk mendeteksi penagihan ganda.",
+    "",
+    "Total selisih nilai tagihan: Rp0",
+    "Nilai yang kami usulkan untuk dibayarkan: Rp12.500.000",
+    "",
+    "Sehubungan dengan hal di atas, kami menahan pembayaran atas invoice tersebut sampai menerima koreksi tagihan atau konfirmasi tertulis dari pihak Anda. Mohon kirimkan revisi invoice apabila terdapat kesalahan penagihan.",
+    "",
+    "Hormat kami,",
+    "Tim Accounts Payable",
+  ].join("\n"),
   line_comparisons: [
     {
       line_no: 1,
@@ -237,82 +303,101 @@ const bnd11: BundleDetail = {
       unit_price_po: 1250000,
       unit_price_inv: 1250000,
       variance_idr: 0,
-      flag_type: "MATCH",
-      agent_normalization_note: null,
+      flag_type: "NEAR_DUPLICATE",
+      agent_normalization_note:
+        "PO PO-2026-1111 sudah pernah dibayar dengan faktur INV/2026/0919 (bundel BND-12); faktur saat ini berbeda — perlu reviu HITL untuk mendeteksi penagihan ganda.",
     },
   ],
   agent_traces: [
     {
       step_no: 1,
-      tool_name: "compare_three_way",
-      tool_input: { bundle_id: "BND-11", qty_tolerance_pct: 0, price_tolerance_pct: 1 },
-      tool_output: { lines_total: 1, lines_flagged: 0 },
+      tool_name: "check_paid_po_history",
+      tool_input: {
+        po_number: "PO-2026-1111",
+        invoice_number: "INV/2026/0910",
+        vendor_name: "CV Teknik Mandiri",
+        paid_history: [
+          {
+            bundle_id: "BND-12",
+            po_number: "PO-2026-1111",
+            invoice_number: "INV/2026/0919",
+            vendor_name: "CV Teknik Mandiri",
+          },
+        ],
+      },
+      tool_output: {
+        is_duplicate: false,
+        matched_bundle_id: "BND-12",
+        matched_invoice_number: "INV/2026/0919",
+        reason:
+          "PO PO-2026-1111 sudah pernah dibayar dengan faktur INV/2026/0919 (bundel BND-12); faktur saat ini berbeda — perlu reviu HITL untuk mendeteksi penagihan ganda.",
+      },
       reasoning:
-        "Matched PO, GRN, and invoice lines by line number; all lines agree within tolerances.",
+        "Anomali POTENTIAL_NEAR_DUPLICATE: memeriksa riwayat pembayaran — PO PO-2026-1111 sudah pernah dibayar dengan faktur INV/2026/0919 (bundel BND-12); faktur saat ini berbeda — perlu reviu HITL untuk mendeteksi penagihan ganda.",
       created_at: iso(6),
     },
     {
       step_no: 2,
-      tool_name: "compute_totals",
-      tool_input: { bundle_id: "BND-11" },
-      tool_output: {
-        po_total_idr: 12500000,
-        invoice_total_idr: 12500000,
-        payable_amount_idr: 12500000,
-        financial_variance_idr: 0,
-      },
-      reasoning: "Aggregated line amounts; no financial variance detected.",
-      created_at: iso(6),
-    },
-    {
-      step_no: 3,
-      tool_name: "check_duplicate_invoice",
-      tool_input: { bundle_id: "BND-11", invoice_number: "INV/2026/0910" },
-      tool_output: { duplicate_of: null },
-      reasoning:
-        "The exact invoice number is not used by any other bundle; an exact duplicate was ruled out.",
-      created_at: iso(6),
-    },
-    {
-      step_no: 4,
-      tool_name: "query_paid_history",
+      tool_name: "draft_dispute",
       tool_input: {
-        bundle_id: "BND-11",
         vendor_name: "CV Teknik Mandiri",
+        po_number: "PO-2026-1111",
+        grn_number: "GRN-2026-1111",
         invoice_number: "INV/2026/0910",
+        variance_idr: 0,
+        payable_amount_idr: 12500000,
+        reason_summary:
+          "PO PO-2026-1111 sudah pernah dibayar dengan faktur INV/2026/0919 (bundel BND-12); faktur saat ini berbeda — perlu reviu HITL untuk mendeteksi penagihan ganda.",
       },
       tool_output: {
-        matches: [
-          {
-            po_number: "PO-2025-1212",
-            invoice_number: "INV/2026/0919",
-            amount_idr: 12500000,
-            decided_at: iso(0),
-          },
-        ],
+        dispute_draft:
+          "Kepada Yth.\nCV Teknik Mandiri\n\nPerihal: Sengketa Tagihan Invoice INV/2026/0910\n\n…",
       },
       reasoning:
-        "Queried paid invoice history: the same vendor billed the same item and amount under PO-2025-1212 (paid record INV/2026/0919) — a near-duplicate payment risk.",
-      created_at: iso(6),
-    },
-    {
-      step_no: 5,
-      tool_name: "recommend_decision",
-      tool_input: { bundle_id: "BND-11" },
-      tool_output: { recommended_action: "REJECT_DUPLICATE" },
-      reasoning:
-        "Near-duplicate of an already paid invoice; the bundle is blocked for a human reviewer.",
+        "Menyusun draf komplain kepada CV Teknik Mandiri: selisih Rp0, usulan bayar Rp12.500.000.",
       created_at: iso(6),
     },
   ],
   hitl_decision: null,
+  extracted_docs: {
+    PO: {
+      doc_number: "PO-2026-1111",
+      vendor_name: "CV Teknik Mandiri",
+      notes: null,
+      total_idr: 12500000,
+      confidence_score: 1.0,
+      items: [
+        { line_no: 1, item_name: "Pompa Air 1HP Shimizu", qty: 10, uom: "UNIT", unit_price_idr: 1250000 },
+      ],
+    },
+    GRN: {
+      doc_number: "GRN-2026-1111",
+      vendor_name: "CV Teknik Mandiri",
+      notes: null,
+      total_idr: 0,
+      confidence_score: 1.0,
+      items: [
+        { line_no: 1, item_name: "Pompa Air 1HP Shimizu", qty: 10, uom: "UNIT", unit_price_idr: 0 },
+      ],
+    },
+    INVOICE: {
+      doc_number: "INV/2026/0910",
+      vendor_name: "CV Teknik Mandiri",
+      notes: null,
+      total_idr: 12500000,
+      confidence_score: 1.0,
+      items: [
+        { line_no: 1, item_name: "Pompa Air 1HP Shimizu", qty: 10, uom: "UNIT", unit_price_idr: 1250000 },
+      ],
+    },
+  },
 }
 
 /** Status each bundle reaches when "Jalankan Verifikasi" is clicked. */
 const runOutcomes: Record<string, BundleDetail["status"]> = {
   "BND-01": "WAITING_HITL",
   "BND-09": "WAITING_HITL",
-  "BND-11": "BLOCKED_DUPLICATE",
+  "BND-11": "WAITING_HITL",
 }
 
 const bundles: BundleDetail[] = [bnd01, bnd09, bnd11]
@@ -323,6 +408,7 @@ function toSummary(detail: BundleDetail): BundleSummary {
     line_comparisons: _lines,
     agent_traces: _traces,
     hitl_decision: _decision,
+    extracted_docs: _docs,
     ...summary
   } = detail
   return summary
@@ -371,7 +457,7 @@ export function run(bundleId: string): RunSummary {
     status: outcome,
     lines_total: bundle.line_comparisons.length,
     lines_flagged: bundle.line_comparisons.filter(
-      (l) => l.flag_type !== null && l.flag_type !== "MATCH"
+      (l) => l.flag_type !== null && l.flag_type !== "CLEAN"
     ).length,
     po_total_idr: bundle.po_total_idr,
     invoice_total_idr: bundle.invoice_total_idr,
