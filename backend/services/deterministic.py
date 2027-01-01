@@ -17,6 +17,8 @@ Rules
 - ``financial_variance_idr`` = ``invoice_total_idr - po_total_idr``.
 - Flag priority: ``MISSING_*`` > ``ITEM_MISMATCH`` > ``QTY_MISMATCH`` >
   ``UOM_MISMATCH`` > ``PRICE_MISMATCH`` > ``MATCH``.
+- ``requires_agentic_reasoning`` is True when any line is flagged — the
+  signal for main.py to invoke the AI-2 agent (D-05/D-06).
 """
 
 FLAG_MATCH = "MATCH"
@@ -49,7 +51,8 @@ def compare_bundle(po: dict, grn: dict, inv: dict, *, price_tolerance_pct: float
                    qty_tolerance_pct: float = 0.0) -> dict:
     """Compare the three extracted documents line by line.
 
-    Returns ``{"lines", "totals", "flagged_lines", "tolerances"}``.
+    Returns ``{"lines", "totals", "flagged_lines", "tolerances",
+    "requires_agentic_reasoning"}``.
     """
     po_lines = {line["line_no"]: line for line in po["items"]}
     grn_lines = {line["line_no"]: line for line in grn["items"]}
@@ -125,12 +128,14 @@ def compare_bundle(po: dict, grn: dict, inv: dict, *, price_tolerance_pct: float
         )
 
     totals["financial_variance_idr"] = totals["invoice_total_idr"] - totals["po_total_idr"]
+    flagged_lines = [line["line_no"] for line in lines if line["flag_type"] != FLAG_MATCH]
     return {
         "lines": lines,
         "totals": totals,
-        "flagged_lines": [line["line_no"] for line in lines if line["flag_type"] != FLAG_MATCH],
+        "flagged_lines": flagged_lines,
         "tolerances": {
             "price_tolerance_pct": price_tolerance_pct,
             "qty_tolerance_pct": qty_tolerance_pct,
         },
+        "requires_agentic_reasoning": bool(flagged_lines),
     }
