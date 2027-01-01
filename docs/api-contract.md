@@ -9,13 +9,23 @@ REST API for VeriTiga — 3-way matching of Purchase Orders (PO), Goods Received
 | Base URL (Render) | `https://veritiga-api.onrender.com` |
 | Base URL (local) | `http://localhost:8000` |
 | Authentication | **None** — the API is open (no login required) |
-| Request bodies | JSON (`Content-Type: application/json`) except `POST /api/bundles` (multipart/form-data) |
+| Request bodies | JSON (`Content-Type: application/json`) except `POST /api/bundles` upload mode (multipart/form-data) |
 | Money | IDR amounts are **integers** (`BIGINT`), e.g. `13600000` |
 | Quantities | Numbers with up to 2 decimals (`NUMERIC(12,2)`), serialized as JSON numbers, e.g. `120.0` |
 | Timestamps | ISO 8601, UTC, e.g. `2027-01-01T17:00:01.093285Z` |
-| Errors | `{"detail": "<message>"}` with HTTP status `404` / `409` / `422` / `503` |
+| Errors | `{"detail": "<message>"}` with HTTP status `404` / `409` / `415` / `422` / `503` |
 
 Interactive OpenAPI docs are served at `/docs`.
+
+## Benchmark Auto-Seed
+
+At startup the service seeds the 12 benchmark bundles (`BND-01` .. `BND-12`) from `backend/data/three_way_match_benchmark_12_bundles.json`:
+
+- `bundles` rows use `ON CONFLICT (id) DO NOTHING` — restarting never duplicates or overwrites.
+- PO/GRN/INVOICE payloads are inserted into `extracted_docs` only when the bundle has zero documents.
+- Bundles marked `"historical_paid": true` seed as `APPROVED_VOUCHER` (paid history for AI-2 near-duplicate detection — `BND-12`); all others seed as `UPLOADED`.
+
+A missing benchmark file logs a warning and the service still boots.
 
 ## Bundle Status Lifecycle
 
@@ -29,12 +39,16 @@ UPLOADED ──run──> PROCESSING ──┬──> WAITING_HITL ──decisio
 | `UPLOADED` | Bundle created; documents stored, not yet processed. |
 | `PROCESSING` | Pipeline running (transient). |
 | `WAITING_HITL` | Matching finished; waiting for a human decision. |
-| `BLOCKED_DUPLICATE` | Invoice number already exists on another bundle; the only accepted decision is `REJECT_DUPLICATE`. |
-| `APPROVED_VOUCHER` | Reviewer approved the payment voucher. |
+| `BLOCKED_DUPLICATE` | Invoice number already exists on another bundle. |
+| `APPROVED_VOUCHER` | Reviewer approved the payment voucher (also the seeded status of paid history records). |
 | `DISPUTED` | Reviewer held the payment and sent the dispute. |
 | `REJECTED` | Reviewer rejected the bundle (duplicate invoice). |
 
-A bundle may be re-run while it is `UPLOADED`, `PROCESSING`, `WAITING_HITL`, or `BLOCKED_DUPLICATE`; derived rows (comparisons, traces) are recomputed from scratch. Once a decision is recorded, re-running and re-deciding both return `409`.
+Rules:
+
+- A bundle may be re-run while `UPLOADED`, `PROCESSING`, `WAITING_HITL`, or `BLOCKED_DUPLICATE`; comparisons and traces are recomputed from scratch.
+- Once decided, re-running returns `409` until the bundle is reset via sample mode (`POST /api/bundles` with `sample_bundle_id`), which sets the status back to `UPLOADED`.
+- Decisions are **upserts**: recording a new decision on a decided bundle overwrites the previous one and updates the status.
 
 ## Sample Case BND-09 — CV Keramik Indah
 
@@ -47,33 +61,34 @@ All response examples below come from this bundle (values verified against a liv
 
 - PO total `13,600,000` · Invoice total `13,760,000` · Financial variance `+160,000` · Payable `13,430,000` (= 118×85,000 + 80×42,500).
 
-## Document JSON Format
+## Document Formats
 
-Uploaded files and benchmark samples use this format (strict: unknown keys are rejected with `422`).
+**Structured documents** (benchmark samples, and any parsed JSON with an `items` list) flow through normalization without a LLM:
 
 ```json
 {
   "doc_number": "PO-2026-0912",
-  "vendor_id": "VND-014",
   "vendor_name": "CV Keramik Indah",
   "items": [
-    { "line_no": 1, "item": "Granito 60x60 Ice", "qty": 120, "uom": "DUS", "unit_price": 85000 },
-    { "line_no": 2, "item": "Homogeneous Tile 40x40 Grey", "qty": 80, "uom": "BOX", "unit_price": 42500 }
+    { "line_no": 1, "item": "Granito 60x60 Ice", "qty": 120, "uom": "DUS", "unit_price": 85000 }
   ]
 }
 ```
 
-| Field | Type | Notes |
-| --- | --- | --- |
-| `doc_number` | string | Document number (PO / GRN / invoice number). |
-| `vendor_id`, `vendor_name` | string | Optional on each file; `vendor_name` is required on at least one of `po_file` / `invoice_file`. |
-| `items[].line_no` | integer | Optional — defaults to 1-based position. |
-| `items[].item` | string | Item description. |
-| `items[].qty` | number | Quantity. |
-| `items[].uom` | string | Unit of measure. |
-| `items[].unit_price` | integer | Unit price in IDR (PO and invoice documents). |
+**Raw uploads** are stored exactly as received (in memory, never on disk) for the AI-1 extractor (D-03). Text-decodable files without NUL bytes are kept as UTF-8 text; anything else (PDF/image bytes, NUL-bearing payloads) is stored base64:
 
-Benchmark samples in `backend/data/` wrap the three documents as `{vendor_id, vendor_name, po_number, grn_number, invoice_number, po, grn, invoice}`. Sample data ships with the AI-1 milestone; until then `sample_bundle_id` returns `404` and upload mode is the way to create bundles.
+```json
+{
+  "filename": "invoice.pdf",
+  "content_type": "application/pdf",
+  "encoding": "base64",
+  "content": "JVBERi0xLjQK..."
+}
+```
+
+Until AI-1 lands, raw non-JSON documents extract to an empty item list (`lines_total: 0`).
+
+**Benchmark dataset**: a JSON array of 12 bundle objects — `{id, vendor_id, vendor_name, po_number, grn_number, invoice_number, historical_paid?, po, grn, invoice}` where `po`/`grn`/`invoice` are structured documents.
 
 ---
 
@@ -87,7 +102,7 @@ Service status.
 {
   "service": "veritiga-api",
   "status": "ok",
-  "version": "0.1.0"
+  "version": "0.2.0"
 }
 ```
 
@@ -115,26 +130,26 @@ Liveness/readiness probe (used by the Render health check). Executes `SELECT 1` 
 
 ## 3. GET /api/bundles
 
-Summary list of all bundles, newest first.
+Summary list of all bundles, ordered by `created_at DESC, id ASC`.
 
 **Response `200`** — JSON array of bundle summaries:
 
 ```json
 [
   {
-    "id": "BND-0F076FBC",
-    "vendor_id": "VND-014",
-    "vendor_name": "CV Keramik Indah",
-    "po_number": "PO-2026-0912",
-    "grn_number": "GRN-2026-0588",
-    "invoice_number": "INV/2026/0799",
-    "status": "UPLOADED",
+    "id": "BND-12",
+    "vendor_id": "VND-011",
+    "vendor_name": "CV Teknik Mandiri",
+    "po_number": "PO-2025-1212",
+    "grn_number": "GRN-2025-1212",
+    "invoice_number": "INV/2026/0919",
+    "status": "APPROVED_VOUCHER",
     "po_total_idr": 0,
     "invoice_total_idr": 0,
     "financial_variance_idr": 0,
     "payable_amount_idr": 0,
-    "created_at": "2027-01-01T17:00:01.492231Z",
-    "updated_at": "2027-01-01T17:00:01.492231Z"
+    "created_at": "2027-01-02T09:00:00.000000Z",
+    "updated_at": "2027-01-02T09:00:00.000000Z"
   },
   {
     "id": "BND-09",
@@ -156,33 +171,37 @@ Summary list of all bundles, newest first.
 
 ## 4. POST /api/bundles
 
-Create a bundle. Exactly one of two modes:
+Create (or reset) a bundle. Exactly one of two modes, selected by `Content-Type`.
 
-**Mode A — benchmark sample** (multipart form field):
-
-```bash
-curl -X POST http://localhost:8000/api/bundles -F sample_bundle_id=BND-09
-```
-
-The bundle id equals `sample_bundle_id`.
-
-**Mode B — three uploaded documents** (multipart form files, processed fully in memory):
+**Mode A — benchmark sample** (`Content-Type: application/json`):
 
 ```bash
 curl -X POST http://localhost:8000/api/bundles \
-  -F po_file=@po.json -F grn_file=@grn.json -F invoice_file=@invoice.json
+  -H "Content-Type: application/json" \
+  -d '{"sample_bundle_id": "BND-09"}'
+```
+
+- `sample_bundle_id` must exist in the benchmark dataset (else `404`).
+- If the bundle exists, its status is **reset to `UPLOADED`** (`docs_stored: 0`); if missing, it is inserted with its documents (`docs_stored: 3`).
+
+**Mode B — three uploaded documents** (`Content-Type: multipart/form-data`):
+
+```bash
+curl -X POST http://localhost:8000/api/bundles \
+  -F po_file=@po.pdf -F grn_file=@grn.pdf -F invoice_file=@invoice.pdf
 ```
 
 | Field | Type | Required |
 | --- | --- | --- |
-| `sample_bundle_id` | text | exactly one mode: this field **or** all three files |
-| `po_file` | file (JSON) |  |
-| `grn_file` | file (JSON) |  |
-| `invoice_file` | file (JSON) |  |
+| `po_file` | file | all three required |
+| `grn_file` | file |  |
+| `invoice_file` | file |  |
 
-The bundle id is generated as `BND-XXXXXXXX`. Metadata is derived from the documents: `vendor_name` from PO (fallback invoice, GRN), `po_number` / `grn_number` / `invoice_number` from each document's `doc_number`.
+- Files are read into memory (`await file.read()`), never written to disk, and stored raw in `extracted_docs` (text or base64, see Document Formats) for the AI-1 extractor.
+- The bundle id is generated as `BND-USR-<6-char-hex>`.
+- Metadata is derived best-effort when a file decodes as JSON (`vendor_name`, doc numbers); otherwise `vendor_name` falls back to `"Unknown Vendor"`.
 
-**Response `201`** (sample mode, BND-09)
+**Response `201`** (sample mode, BND-09 reset)
 
 ```json
 {
@@ -198,8 +217,8 @@ The bundle id is generated as `BND-XXXXXXXX`. Metadata is derived from the docum
   "financial_variance_idr": 0,
   "payable_amount_idr": 0,
   "created_at": "2027-01-01T17:00:01.093285Z",
-  "updated_at": "2027-01-01T17:00:01.093285Z",
-  "docs_stored": 3
+  "updated_at": "2027-01-02T08:30:00.000000Z",
+  "docs_stored": 0
 }
 ```
 
@@ -207,17 +226,22 @@ The bundle id is generated as `BND-XXXXXXXX`. Metadata is derived from the docum
 
 | Status | Condition |
 | --- | --- |
-| `404` | `sample_bundle_id` not found in `backend/data/`. |
-| `409` | Bundle id already exists. |
-| `422` | Both modes given; files missing; a file is not valid JSON; a file fails schema validation; `vendor_name` absent. |
+| `404` | `sample_bundle_id` not in the benchmark dataset, or the benchmark file is not deployed. |
+| `415` | Content-Type is neither `application/json` nor `multipart/form-data`. |
+| `422` | Malformed JSON body; missing form file; body fails schema validation. |
 
 ```json
-{ "detail": "Upload all three files (po_file, grn_file, invoice_file) or pass sample_bundle_id." }
+{ "detail": "Upload all three files (po_file, grn_file, invoice_file) or use JSON sample mode." }
 ```
 
 ## 5. POST /api/bundles/{bundle_id}/run
 
-Run the pipeline: extraction (`services/extractor.py`) → deterministic 3-way matching (`services/deterministic.py`) → agent review, traces, and dispute draft (`services/agent.py`). Persists `line_comparisons`, `agent_traces`, and the bundle totals/status. No request body.
+Run the pipeline. No request body.
+
+1. Load the three documents from `extracted_docs` — structured documents are normalized directly; raw documents (text/base64 wrappers) go through the AI-1 extractor (`services/extractor.py`).
+2. Deterministic 3-way matching (`services/deterministic.py`).
+3. If the engine flags any anomaly (`requires_agentic_reasoning == true`) or the invoice number duplicates another bundle, the AI-2 agent runs (`services/agent.py`) and records traces + dispute draft.
+4. `line_comparisons` and `agent_traces` for the bundle are deleted and re-inserted (idempotent re-runs).
 
 ```bash
 curl -X POST http://localhost:8000/api/bundles/BND-09/run
@@ -238,26 +262,13 @@ curl -X POST http://localhost:8000/api/bundles/BND-09/run
 }
 ```
 
-When the invoice number matches another bundle, the response instead carries `"status": "BLOCKED_DUPLICATE"` and no dispute draft is stored:
+When the invoice number matches another bundle, the response instead carries `"status": "BLOCKED_DUPLICATE"` and no dispute draft is stored. A clean bundle with no flags returns `"status": "WAITING_HITL"`, `lines_flagged: 0`, and no agent traces.
 
-```json
-{
-  "bundle_id": "BND-63443B53",
-  "status": "BLOCKED_DUPLICATE",
-  "lines_total": 2,
-  "lines_flagged": 1,
-  "po_total_idr": 13600000,
-  "invoice_total_idr": 13600000,
-  "financial_variance_idr": 0,
-  "payable_amount_idr": 13430000
-}
-```
-
-**Errors** — `404` unknown bundle · `409` bundle already decided.
+**Errors** — `404` unknown bundle · `409` bundle already decided (reset via sample mode first).
 
 ## 6. GET /api/bundles/{bundle_id}
 
-Full bundle: metadata, line comparisons, agent traces, dispute draft, and the HITL decision (if any).
+Full bundle: metadata, line comparisons (`line_no ASC`), agent traces (`step_no ASC`), dispute draft, and the HITL decision (if any).
 
 ```bash
 curl http://localhost:8000/api/bundles/BND-09
@@ -403,7 +414,7 @@ After a decision is recorded, `hitl_decision` is populated:
 
 ## 7. POST /api/bundles/{bundle_id}/decision
 
-Record the human decision. Requires the bundle to have been run (status `WAITING_HITL` or `BLOCKED_DUPLICATE`).
+Record the human decision — an **upsert**: re-deciding a bundle overwrites the previous decision and updates the status.
 
 ```bash
 curl -X POST http://localhost:8000/api/bundles/BND-09/decision \
@@ -420,7 +431,7 @@ curl -X POST http://localhost:8000/api/bundles/BND-09/decision \
 | `action` | `APPROVE_VOUCHER` \| `HOLD_AND_DISPUTE` \| `REJECT_DUPLICATE` | Required. Maps the bundle to `APPROVED_VOUCHER` / `DISPUTED` / `REJECTED`. |
 | `reviewer_name` | string | Defaults to `"Staf AP"`. |
 | `reviewer_note` | string | Optional reviewer comment. |
-| `final_dispute_text` | string | Required for `HOLD_AND_DISPUTE` in practice; when omitted it falls back to the bundle's `dispute_draft`. |
+| `final_dispute_text` | string | For `HOLD_AND_DISPUTE`; when omitted it falls back to the bundle's `dispute_draft`. |
 
 **Response `200`**
 
@@ -441,9 +452,8 @@ curl -X POST http://localhost:8000/api/bundles/BND-09/decision \
 | Status | Condition |
 | --- | --- |
 | `404` | Unknown bundle. |
-| `409` | Bundle not run yet, or a decision already exists. |
-| `422` | Unknown `action`; or `APPROVE_VOUCHER`/`HOLD_AND_DISPUTE` on a `BLOCKED_DUPLICATE` bundle (only `REJECT_DUPLICATE` is accepted). |
+| `422` | Unknown `action` or extra body fields. |
 
 ```json
-{ "detail": "Bundle is blocked as a duplicate invoice; the only accepted action is REJECT_DUPLICATE." }
+{ "detail": "Input should be 'APPROVE_VOUCHER', 'HOLD_AND_DISPUTE' or 'REJECT_DUPLICATE'" }
 ```
