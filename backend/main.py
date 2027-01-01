@@ -23,7 +23,7 @@ import psycopg
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -313,7 +313,14 @@ async def _create_from_sample(request: Request, db: Connection) -> BundleCreateR
             "UPDATE bundles SET status = 'UPLOADED', updated_at = NOW() WHERE id = %s",
             (req.sample_bundle_id,),
         )
-        docs_stored = 0
+        # Refresh the benchmark documents so the sample always reflects the
+        # current dataset (fixtures evolve; paid history stays untouched —
+        # sample mode only ever applies to benchmark bundles).
+        db.execute(
+            "DELETE FROM extracted_docs WHERE bundle_id = %s", (req.sample_bundle_id,)
+        )
+        seed_bundle(db, sample, status="UPLOADED")
+        docs_stored = len(DOC_TYPES)
 
     row = db.execute("SELECT * FROM bundles WHERE id = %s", (req.sample_bundle_id,)).fetchone()
     return BundleCreateResponse(**row, docs_stored=docs_stored)
@@ -651,4 +658,43 @@ def decide_bundle(bundle_id: str, request: DecisionRequest, db: Connection = Dep
         status=new_status,
         generated_pdf_url=pdf_generator.voucher_pdf_url(bundle_id),
         decided_at=decided["decided_at"],
+    )
+
+
+@app.get("/api/bundles/{bundle_id}/pdf")
+def bundle_decision_pdf(bundle_id: str, db: Connection = Depends(get_db)):
+    """Generate the decision PDF on the fly (voucher / dispute / rejection).
+
+    Requires a recorded HITL decision; the bytes are rendered per request
+    and never touch the disk.
+    """
+    bundle = _require_bundle(db, bundle_id)
+    decision = db.execute(
+        "SELECT action, reviewer_name, reviewer_note, final_dispute_text, "
+        "decided_at FROM hitl_decisions WHERE bundle_id = %s",
+        (bundle_id,),
+    ).fetchone()
+    if decision is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Bundle '{bundle_id}' has no decision yet — record a HITL "
+            "decision before requesting the PDF.",
+        )
+    lines = [
+        dict(line)
+        for line in db.execute(
+            "SELECT line_no, item_po, item_inv, qty_inv, uom_inv, unit_price_inv, "
+            "variance_idr, flag_type FROM line_comparisons WHERE bundle_id = %s "
+            "ORDER BY line_no ASC",
+            (bundle_id,),
+        ).fetchall()
+    ]
+    pdf_bytes = pdf_generator.generate_bundle_pdf(
+        decision["action"], dict(bundle), dict(decision), lines
+    )
+    filename = f"{bundle_id}-{decision['action'].lower()}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
