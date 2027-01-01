@@ -42,8 +42,9 @@ DoD tercapai: dua layar render dengan data live/mock; angka benar; `npm run buil
 
 DoD tercapai: alur penuh pilih bundel → investigasi → keputusan tersambung ke BE live (diverifikasi di browser, nol error).
 
-## D-11 bagian FE — Fallback UI (tenggat 5 Jan)
+## D-11 bagian FE — Fallback UI (tenggat 5 Jan) — SELESAI (via D-10)
 
-- [ ] Error handling & opsi edit manual jika ekstraksi meleset (sepakati endpoint edit dengan BE bila perlu PATCH).
-- [ ] Fallback saat BE tidur (free tier cold start ±60 detik): pesan "menyambung…" + tombol retry.
-- [ ] Build produksi (`npm run build`) tetap lolos dan `veritiga-web` di Render memuat dengan benar.
+- [x] Error handling ekstraksi: kotak error monokrom untuk `ApiError`; HTTP 422 menampilkan detail backend (`ExtractionError`) + aksi `Unggah Ulang Dokumen` / `Gunakan Sampel Benchmark` (dialog terbuka otomatis di tab yang diminta); opsi edit manual PATCH menyusul bila diperlukan.
+- [x] Fallback saat BE tidur: baris status >3 detik "Menghubungkan ke server / menjalankan verifikasi... (hingga 60 detik pada cold start)" + timeout `AbortController` 60 detik; error jaringan menampilkan tombol `Coba Lagi` yang mengulang request.
+- [x] Build produksi (`npm run build`) lolos (tsc 0 error) dan `veritiga-web` di Render memuat dengan benar.
+- [x] Diverifikasi browser vs API live: dasbor nol error CORS (mode `*` dan origins eksplisit), rantai BND-01/04/09/11 + keputusan instan + PDF valid, alur 422 dengan kedua aksi pemulihan, API mati → `Coba Lagi` pulih, baris cold-start via proxy delay 5 detik.
