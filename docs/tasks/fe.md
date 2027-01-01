@@ -1,0 +1,41 @@
+# Brief PIC Frontend — branch `pic/fe`
+
+Branch kerja untuk PIC **FE**, dibuat dari `main`. Merge via PR setelah DoD tercapai.
+
+## Peta tim
+
+| Branch | PIC | Tugas |
+| --- | --- | --- |
+| `pic/be` | BE | D-02, D-09, D-11 (bagian BE) |
+| `pic/ai-1` | AI-1 | D-03, D-04 |
+| `pic/ai-2` | AI-2 | D-05, D-06 |
+| `pic/fe` | FE | D-07, D-08, D-11 (bagian FE) |
+
+Integrasi akhir (D-10, semua PIC) dikerjakan di `main` setelah keempat branch merge.
+
+## Konteks
+
+Stack: React 19 + Vite + TypeScript di `frontend/`; saat ini masih placeholder health-check (`src/App.tsx`). Kontrak API lengkap dengan contoh JSON (kasus BND-09): `docs/api-contract.md`. `VITE_API_URL` otomatis di-inject Render; lokal default `http://localhost:8000`.
+
+## D-07 — Layar 1 & 2: Dasbor & Unggah/Demo (tenggat 3 Jan)
+
+- [ ] Dasbor daftar bundel dari `GET /api/bundles`: total tagihan (invoice_total_idr), total risiko rupiah tertahan (agregasi bundel berstatus tertahan/blocked), badge status 7 nilai (lihat lifecycle di api-contract).
+- [ ] Halaman unggah 3 file (multipart: po_file, grn_file, invoice_file) + tombol pintasan "Load Sample Bundle" (field sample_bundle_id).
+- [ ] Bisa dikembangkan paralel memakai mock dari contoh JSON api-contract.md tanpa menunggu BE hidup.
+
+DoD: dua layar render dengan data live/mock; badge & angka benar; `npm run build` lolos.
+
+## D-08 — Layar 3: Investigasi 3-Way Match & Gerbang HITL (tenggat 4 Jan)
+
+- [ ] Perbandingan PO vs GRN vs Invoice sebelah-menyamping (`line_comparisons`), sorot baris bermasalah per flag_type.
+- [ ] Panel Agent Trace (step_no, tool_name, tool_input, tool_output, reasoning).
+- [ ] Editor draf dispute (pre-fill `dispute_draft`, bisa disunting sebelum kirim).
+- [ ] 3 tombol keputusan HITL: Approve / Hold & Dispute / Reject → `POST /api/bundles/{id}/decision`; tampilkan `generated_pdf_url` hasil.
+
+DoD: alur penuh pilih bundel → investigasi → keputusan tersambung ke BE live.
+
+## D-11 bagian FE — Fallback UI (tenggat 5 Jan)
+
+- [ ] Error handling & opsi edit manual jika ekstraksi meleset (sepakati endpoint edit dengan BE bila perlu PATCH).
+- [ ] Fallback saat BE tidur (free tier cold start ±60 detik): pesan "menyambung…" + tombol retry.
+- [ ] Build produksi (`npm run build`) tetap lolos dan `veritiga-web` di Render memuat dengan benar.
