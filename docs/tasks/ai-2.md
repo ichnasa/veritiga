@@ -15,7 +15,7 @@ Integrasi akhir (D-10, semua PIC) dikerjakan di `main` setelah keempat branch me
 
 ## Konteks
 
-Module `backend/services/agent.py` ditulis ulang untuk D-05/D-06 (stub lama `run_agent` dihapus): orkestrasi `run_agentic_investigation(po, grn, inv, deterministic_result, paid_history)` dengan 3 tool murni + LLM function-calling (maks 5 iterasi) + planner fallback tanpa LLM. Dipanggil dari `/run` hanya bila `requires_agentic_reasoning`. Setiap trace tersimpan ke `agent_traces` (step_no, tool_name, tool_input JSONB, tool_output JSONB, reasoning). DB **PostgreSQL** (bukan SQLite).
+Module `backend/services/agent.py` ditulis ulang untuk D-05/D-06 (stub lama `run_agent` dihapus): orkestrasi `run_agentic_investigation(po, grn, inv, deterministic_result, paid_history, bundle_id)` dengan 3 tool murni ber-`@tool` (LangChain) + `bind_tools` dengan loop eksplisit maks 5 iterasi (tanpa `AgentExecutor`) + planner fallback tanpa LLM. Dipanggil dari `/run` hanya bila `requires_agentic_reasoning`; `get_langfuse_handler(bundle_id, "path:agentic")` mencatat generation agen ke Langfuse. Setiap trace tersimpan ke `agent_traces` (step_no, tool_name, tool_input JSONB, tool_output JSONB, reasoning). DB **PostgreSQL** (bukan SQLite).
 
 ## D-05 — Normalisasi Satuan via Tool Calling (tenggat 3 Jan) — SELESAI
 

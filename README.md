@@ -17,7 +17,7 @@
 | Layer | Technology |
 | --- | --- |
 | Frontend | React, Vite, TypeScript |
-| Backend | Python, FastAPI, Pydantic, Uvicorn |
+| Backend | Python, FastAPI, Pydantic, Uvicorn, LangChain |
 | Database | PostgreSQL (psycopg 3) |
 | AI | OpenCode API (extraction + dispute agent) |
 | Hosting | Render (Blueprint) |
@@ -116,4 +116,4 @@ Full request/response examples: [`docs/api-contract.md`](docs/api-contract.md).
 
 VeriTiga is released under the **MIT License** (add the `LICENSE` file before publishing the repository).
 
-Built on [FastAPI](https://fastapi.tiangolo.com/), [Pydantic](https://docs.pydantic.dev/), [psycopg](https://www.psycopg.org/), [React](https://react.dev/), [Vite](https://vite.dev/), and [Render](https://render.com). AI features are powered by the OpenCode API.
+Built on [FastAPI](https://fastapi.tiangolo.com/), [Pydantic](https://docs.pydantic.dev/), [psycopg](https://www.psycopg.org/), [LangChain](https://python.langchain.com/), [React](https://react.dev/), [Vite](https://vite.dev/), and [Render](https://render.com). AI features are powered by the OpenCode API; LLM observability via [Langfuse](https://langfuse.com).

@@ -19,7 +19,7 @@ D-01 selesai di `main`: `POST /api/bundles/{id}/run` sudah memanggil stub kalian
 
 ## D-03 — Ekstraktor 3 Dokumen: PDF/Foto → JSON (tenggat 3 Jan) — SELESAI
 
-- [x] `backend/services/extractor.py`: skema Pydantic ketat (`ExtractedItem`/`ExtractedDocument`), fast-path JSON terstruktur (tanpa LLM), jalur LLM OpenCode (`/chat/completions` OpenAI-compatible, bagian `file`/`image_url`, prompt JSON ketat, satu retry dengan pesan error validasi), dan `extract_bundle_documents`. Bytes tidak pernah ditulis ke disk.
+- [x] `backend/services/extractor.py`: skema Pydantic ketat (`ExtractedItem`/`ExtractedDocument`), fast-path JSON terstruktur (tanpa LLM), jalur LLM via LangChain (`ChatOpenAI.with_structured_output(ExtractedDocument, method="function_calling")` dari `services/llm_client.get_llm()`, bagian file/gambar base64, generation ter-capture ke Langfuse via `CallbackHandler`), dan `extract_bundle_documents`. Bytes tidak pernah ditulis ke disk.
 - [x] Skor keyakinan per dokumen tersimpan ke `extracted_docs.confidence_score` (1.0 fast-path; dari LLM untuk dokumen mentah).
 - [x] Diverifikasi end-to-end dengan mock server OpenAI-compatible: ekstraksi PDF → LLM → skema (termasuk jalur retry), tanpa kredensial asli.
 - [ ] Env: `OPENCODE_API_KEY` sudah diisi di Render, `OPENCODE_MODEL=GLM 5.3`, `OPENCODE_BASE_URL` masih kosong — sepakati nilainya dengan tim sebelum deploy.

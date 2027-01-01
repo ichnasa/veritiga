@@ -5,11 +5,12 @@ Two paths:
 - Structured JSON fast path — documents already stored as dictionaries
   (seeded benchmark data, or uploads that decoded as JSON) are normalized
   and validated with ``ExtractedDocument`` without any LLM call.
-- Raw upload path — PDFs and images are sent to the OpenCode API
-  (OpenAI-compatible chat completions) as in-memory base64 payloads with a
-  strict JSON schema instruction; the response is parsed and validated with
-  Pydantic. One retry is made with the validation error appended. Uploaded
-  bytes are never written to disk.
+- Raw upload path — PDFs and images are sent to the OpenCode API via
+  LangChain (``ChatOpenAI.with_structured_output(ExtractedDocument)``,
+  function-calling method) as in-memory base64 payloads; LangChain parses
+  and Pydantic validates the reply. Uploaded bytes are never written to
+  disk. When a Langfuse handler is supplied, the generation is recorded to
+  Langfuse via the handler in ``config["callbacks"]``.
 
 Every successful call returns an ``ExtractedDocument.model_dump()`` dict, so
 ``deterministic.run_deterministic_check`` and ``main.py`` consume one shape.
@@ -22,9 +23,10 @@ import os
 import re
 from typing import Any
 
-from langfuse import observe
-from langfuse.openai import OpenAI
+from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, ValidationError
+
+from .llm_client import get_llm
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +43,8 @@ _ITEM_ALIASES = {
 }
 
 _SYSTEM_PROMPT = """You are a document data extraction engine for accounts payable.
-Extract the attached {doc_type} document and return ONLY one valid JSON object
-(no markdown fences, no commentary) with this exact shape:
+Extract the attached {doc_type} document into the ExtractedDocument schema
+by calling the provided tool with the extracted values:
 
 {{
   "doc_type": "{doc_type}",
@@ -155,44 +157,36 @@ def _validate(doc_type: str, candidate: dict) -> dict:
 _PDF_MAGIC = b"%PDF"
 _IMAGE_MAGIC = (b"\x89PNG", b"\xff\xd8\xff")
 
-_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
-
 
 def _looks_like_image(raw: bytes) -> bool:
     return any(raw.startswith(magic) for magic in _IMAGE_MAGIC)
 
 
-def _content_part(raw: bytes, filename: str | None, content_type: str | None) -> dict:
-    """Build the multimodal content part for the raw payload."""
+def _content_block(raw: bytes, filename: str | None, content_type: str | None) -> dict:
+    """Build the LangChain multimodal content block for the raw payload."""
+    encoded = base64.b64encode(raw).decode("ascii")
     if (content_type or "").startswith("image/") or _looks_like_image(raw):
-        mime = content_type or "image/png"
         return {
-            "type": "image_url",
-            "image_url": {"url": f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"},
+            "type": "image",
+            "source_type": "base64",
+            "data": encoded,
+            "mime_type": content_type or "image/png",
         }
     mime = content_type or ("application/pdf" if raw.startswith(_PDF_MAGIC) else "application/octet-stream")
-    name = filename or ("document.pdf" if mime == "application/pdf" else "document.bin")
     return {
         "type": "file",
-        "file": {
-            "filename": name,
-            "file_data": f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}",
-        },
+        "source_type": "base64",
+        "data": encoded,
+        "mime_type": mime,
     }
 
 
-def _parse_model_json(text: str) -> dict:
-    """Extract the JSON object from a model reply (tolerates fences/prose)."""
-    fenced = _JSON_FENCE_RE.search(text)
-    candidate = fenced.group(1).strip() if fenced else text.strip()
-    start, end = candidate.find("{"), candidate.rfind("}")
-    if start == -1 or end <= start:
-        raise ExtractionError("Model reply contained no JSON object.")
-    return json.loads(candidate[start : end + 1])
-
-
 def _extract_with_opencode(
-    doc_type: str, raw: bytes, filename: str | None, content_type: str | None
+    doc_type: str,
+    raw: bytes,
+    filename: str | None,
+    content_type: str | None,
+    handler: Any | None,
 ) -> dict:
     api_key = os.environ.get("OPENCODE_API_KEY", "")
     base_url = os.environ.get("OPENCODE_BASE_URL", "")
@@ -203,80 +197,55 @@ def _extract_with_opencode(
             "configured — raw document extraction requires the OpenCode API."
         )
 
-    user_content = [
-        {
-            "type": "text",
-            "text": f"Extract this {doc_type} document and return only the JSON object.",
-        },
-        _content_part(raw, filename, content_type),
-    ]
     messages = [
-        {"role": "system", "content": _SYSTEM_PROMPT.format(doc_type=doc_type)},
-        {"role": "user", "content": user_content},
+        SystemMessage(content=_SYSTEM_PROMPT.format(doc_type=doc_type)),
+        HumanMessage(content=[
+            {
+                "type": "text",
+                "text": f"Extract this {doc_type} document.",
+            },
+            _content_block(raw, filename, content_type),
+        ]),
     ]
-    request_body: dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "temperature": 0,
-    }
-
-    # langfuse-wrapped client: LLM calls are traced as generation spans
-    # without changing the wire format of the request.
-    client = OpenAI(
-        api_key=api_key, base_url=base_url, timeout=120, max_retries=0
+    # Function calling keeps the request OpenAI-compatible across providers
+    # (the json_schema method needs newer response-format support).
+    structured_llm = get_llm().with_structured_output(
+        ExtractedDocument, method="function_calling"
     )
-    last_error: Exception | None = None
-    for attempt in (1, 2):
-        if last_error is not None:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        f"Your previous reply failed validation: {last_error}. "
-                        "Return ONLY the corrected JSON object."
-                    ),
-                }
-            )
-        try:
-            response = client.chat.completions.create(**request_body)
-            reply = response.choices[0].message.content
-        except Exception as exc:
-            raise ExtractionError(f"OpenCode API request failed: {exc}") from exc
+    config: dict[str, Any] = {"callbacks": [handler]} if handler is not None else {}
+    try:
+        result = structured_llm.invoke(messages, config=config)
+    except Exception as exc:
+        raise ExtractionError(f"OpenCode extraction for {doc_type} failed: {exc}") from exc
 
-        try:
-            candidate = _parse_model_json(reply)
-            candidate["doc_type"] = doc_type
-            candidate = _normalize_payload(doc_type, candidate)
-            return _validate(doc_type, candidate)
-        except (ExtractionError, ValidationError, json.JSONDecodeError) as exc:
-            last_error = exc
-            logger.warning(
-                "OpenCode extraction attempt %d for %s failed: %s",
-                attempt, doc_type, exc,
-            )
-
-    raise ExtractionError(
-        f"OpenCode extraction for {doc_type} failed validation twice: {last_error}"
-    )
+    if not isinstance(result, ExtractedDocument):
+        raise ExtractionError(
+            f"OpenCode extraction for {doc_type} returned an unexpected result."
+        )
+    if result.doc_type != doc_type:
+        result = result.model_copy(update={"doc_type": doc_type})
+    return result.model_dump()
 
 
 # --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
 
-@observe(name="extract-document")
 def extract_document(
     doc_type: str,
     content: bytes | dict,
     filename: str | None = None,
     content_type: str | None = None,
+    handler: Any | None = None,
 ) -> dict:
     """Extract one document into the strict ExtractedDocument shape.
 
     - ``dict`` content (seeded benchmark docs, parsed JSON uploads, or raw
       upload wrappers) takes the no-LLM fast path whenever possible.
     - ``bytes`` content that is not parseable JSON is sent to the OpenCode
-      API. Bytes never touch the disk.
+      API. Bytes never touch the disk. ``handler`` (a Langfuse
+      ``CallbackHandler`` or ``None``) is passed to the LLM call as
+      ``config={"callbacks": [handler]}``.
     """
     if doc_type not in DOC_TYPES:
         raise ExtractionError(f"Unknown doc_type '{doc_type}' (expected one of {DOC_TYPES}).")
@@ -290,6 +259,7 @@ def extract_document(
                 _unwrap_content(content),
                 content.get("filename") or filename,
                 content.get("content_type") or content_type,
+                handler,
             )
         return _validate(doc_type, _normalize_payload(doc_type, content))
 
@@ -307,7 +277,7 @@ def extract_document(
                 parsed = None
             if isinstance(parsed, dict):
                 return extract_document(doc_type, parsed, filename)
-        return _extract_with_opencode(doc_type, raw, filename, content_type)
+        return _extract_with_opencode(doc_type, raw, filename, content_type, handler)
 
     raise ExtractionError(f"Unsupported content type for extraction: {type(content)!r}.")
 
@@ -329,10 +299,11 @@ def extract_bundle_documents(
     po_input: bytes | dict,
     grn_input: bytes | dict,
     invoice_input: bytes | dict,
+    handler: Any | None = None,
 ) -> dict:
     """Extract the three bundle documents: ``{"PO": ..., "GRN": ..., "INVOICE": ...}``."""
     return {
-        "PO": extract_document("PO", po_input),
-        "GRN": extract_document("GRN", grn_input),
-        "INVOICE": extract_document("INVOICE", invoice_input),
+        "PO": extract_document("PO", po_input, handler=handler),
+        "GRN": extract_document("GRN", grn_input, handler=handler),
+        "INVOICE": extract_document("INVOICE", invoice_input, handler=handler),
     }

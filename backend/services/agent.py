@@ -24,10 +24,11 @@ import json
 import os
 import re
 
-from langfuse import observe
-from langfuse.openai import OpenAI
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import tool
 
 from .deterministic import ANOMALY_NEAR_DUPLICATE, FLAG_CLEAN, FLAG_UOM_MISMATCH
+from .llm_client import get_langfuse_handler, get_llm
 
 MAX_TOOL_ITERATIONS = 5
 STATUS_BLOCKED_DUPLICATE = "BLOCKED_DUPLICATE"
@@ -59,7 +60,7 @@ def _fmt_rp(amount) -> str:
 # --------------------------------------------------------------------------
 
 
-@observe(name="tool-normalize-uom")
+@tool
 def normalize_uom(
     qty_po: float,
     uom_po: str,
@@ -113,7 +114,7 @@ def _is_revision_pair(a: str, b: str) -> bool:
     return False
 
 
-@observe(name="tool-check-paid-po-history")
+@tool
 def check_paid_po_history(
     po_number: str, invoice_number: str, vendor_name: str, paid_history: list[dict]
 ) -> dict:
@@ -165,7 +166,7 @@ def check_paid_po_history(
     }
 
 
-@observe(name="tool-draft-dispute")
+@tool
 def draft_dispute(
     vendor_name: str,
     po_number: str,
@@ -199,112 +200,25 @@ def draft_dispute(
 
 
 # --------------------------------------------------------------------------
-# OpenAI-compatible tool schemas
+# Tool registry and execution
 # --------------------------------------------------------------------------
 
-TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "normalize_uom",
-            "description": (
-                "Konversi qty GRN ke satuan PO dan hitung kekurangan serta "
-                "selisih nilai dalam Rupiah. conversion_factor = jumlah unit "
-                "satuan GRN dalam 1 unit satuan PO (contoh: 1 Dus = 6 keping "
-                "berarti faktor 6)."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "qty_po": {"type": "number"},
-                    "uom_po": {"type": "string"},
-                    "qty_grn": {"type": "number"},
-                    "uom_grn": {"type": "string"},
-                    "qty_inv": {"type": "number"},
-                    "uom_inv": {"type": "string"},
-                    "unit_price_po": {"type": "integer"},
-                    "conversion_factor": {"type": "number"},
-                },
-                "required": [
-                    "qty_po", "uom_po", "qty_grn", "uom_grn",
-                    "qty_inv", "uom_inv", "unit_price_po", "conversion_factor",
-                ],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "check_paid_po_history",
-            "description": (
-                "Periksa apakah invoice/PO saat ini duplikat dari bundel yang "
-                "sudah dibayar: faktur identik, revisi faktur (contoh "
-                "INV-101 vs INV-101-REV), atau PO yang sama dengan nomor "
-                "faktur berbeda."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "po_number": {"type": "string"},
-                    "invoice_number": {"type": "string"},
-                    "vendor_name": {"type": "string"},
-                    "paid_history": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "bundle_id": {"type": "string"},
-                                "po_number": {"type": "string"},
-                                "invoice_number": {"type": "string"},
-                                "vendor_name": {"type": "string"},
-                            },
-                        },
-                    },
-                },
-                "required": ["po_number", "invoice_number", "vendor_name", "paid_history"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "draft_dispute",
-            "description": (
-                "Susun draf surat komplain formal (Bahasa Indonesia) kepada "
-                "vendor atas ketidaksesuaian tagihan. Gunakan angka dari hasil "
-                "tool lain, jangan hitung sendiri."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "vendor_name": {"type": "string"},
-                    "po_number": {"type": "string"},
-                    "grn_number": {"type": "string"},
-                    "invoice_number": {"type": "string"},
-                    "variance_idr": {"type": "integer"},
-                    "payable_amount_idr": {"type": "integer"},
-                    "reason_summary": {"type": "string"},
-                },
-                "required": [
-                    "vendor_name", "po_number", "grn_number", "invoice_number",
-                    "variance_idr", "payable_amount_idr", "reason_summary",
-                ],
-            },
-        },
-    },
-]
-
-_TOOL_FUNCTIONS = {
+TOOLS = {
     "normalize_uom": normalize_uom,
     "check_paid_po_history": check_paid_po_history,
     "draft_dispute": draft_dispute,
 }
 
 
-def _execute_tool(name: str, args: dict) -> dict:
-    if name not in _TOOL_FUNCTIONS:
-        raise ValueError(f"unknown tool: {name}")
-    return _TOOL_FUNCTIONS[name](**args)
+def _run_tool(name: str, args: dict) -> dict:
+    """Execute one tool by name; failures become ``{"error": ...}`` outputs."""
+    tool_fn = TOOLS.get(name)
+    if tool_fn is None:
+        return {"error": f"unknown tool: {name}"}
+    try:
+        return tool_fn.invoke(args)
+    except Exception as exc:
+        return {"error": str(exc)}
 
 
 # --------------------------------------------------------------------------
@@ -402,7 +316,7 @@ def _fallback_investigation(po_doc, grn_doc, inv_doc, det, paid_history) -> list
                 "ditemukan pada dokumen — baris tetap tanpa selisih nilai."
             )
         else:
-            output = normalize_uom(**args)
+            output = _run_tool("normalize_uom", args)
             reasoning = (
                 f"Baris {line.get('line_no')}: satuan {line.get('uom_po')} vs "
                 f"{line.get('uom_grn')}; faktor konversi {factor:g} dari deskripsi — "
@@ -419,7 +333,7 @@ def _fallback_investigation(po_doc, grn_doc, inv_doc, det, paid_history) -> list
             "vendor_name": inv_doc.get("vendor_name") or po_doc.get("vendor_name") or "",
             "paid_history": paid_history,
         }
-        output = check_paid_po_history(**args)
+        output = _run_tool("check_paid_po_history", args)
         runs.append((
             "check_paid_po_history", args, output,
             "Anomali POTENTIAL_NEAR_DUPLICATE: memeriksa riwayat pembayaran — " + output["reason"],
@@ -446,8 +360,16 @@ SYSTEM_PROMPT = (
 )
 
 
-def _llm_investigation(po_doc, grn_doc, inv_doc, det, paid_history, key, base, model) -> list[tuple]:
-    """Tool-calling loop against the OpenCode API (max 5 iterations)."""
+def _llm_investigation(
+    po_doc, grn_doc, inv_doc, det, paid_history, config: dict
+) -> list[tuple]:
+    """Bounded LangChain tool-calling loop against the OpenCode API.
+
+    ``bind_tools`` exposes the three deterministic tools; every executed call
+    is appended to ``messages`` as a ``ToolMessage`` and recorded as a run
+    tuple for the ``agent_traces`` table. No ``AgentExecutor`` abstraction —
+    the loop is explicit and capped at ``MAX_TOOL_ITERATIONS``.
+    """
     context = {
         "po": po_doc, "grn": grn_doc, "invoice": inv_doc,
         "deterministic_result": {
@@ -460,59 +382,29 @@ def _llm_investigation(po_doc, grn_doc, inv_doc, det, paid_history, key, base, m
         "paid_history": paid_history,
     }
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=json.dumps(context, ensure_ascii=False)),
     ]
-    # langfuse-wrapped client: LLM calls are traced as generation spans
-    # without changing the wire format of the request.
-    client = OpenAI(api_key=key, base_url=base, timeout=60, max_retries=0)
+    llm_with_tools = get_llm().bind_tools(
+        [normalize_uom, check_paid_po_history, draft_dispute]
+    )
     runs: list[tuple] = []
     for _ in range(MAX_TOOL_ITERATIONS):
-        message = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            tools=TOOL_SCHEMAS,
-            tool_choice="auto",
-            temperature=0,
-        ).choices[0].message
-        tool_calls = message.tool_calls or []
-        if not tool_calls:
+        ai_msg = llm_with_tools.invoke(messages, config=config)
+        messages.append(ai_msg)
+        if not ai_msg.tool_calls:
             break
-        # SDK tool calls are objects; normalize to dicts once for both the
-        # assistant message and the execution loop below.
-        tool_calls_payload = [
-            {
-                "id": call.id,
-                "type": "function",
-                "function": {
-                    "name": call.function.name,
-                    "arguments": call.function.arguments,
-                },
-            }
-            for call in tool_calls
-        ]
-        messages.append({
-            "role": "assistant",
-            "content": message.content or "",
-            "tool_calls": tool_calls_payload,
-        })
-        for call in tool_calls_payload:
-            name = call["function"]["name"]
-            raw_args = call["function"]["arguments"]
-            try:
-                args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
-                output = _execute_tool(name, args)
-                reasoning = _compose_reasoning(name, args, output)
-            except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                args, output = {}, {"error": str(exc)}
-                reasoning = f"Pemanggilan {name} gagal: {exc}"
+        for call in ai_msg.tool_calls:
+            name = call.get("name", "")
+            args = call.get("args") or {}
+            output = _run_tool(name, args)
+            reasoning = _compose_reasoning(name, args, output)
             runs.append((name, args, output, reasoning))
-            messages.append({
-                "role": "tool",
-                "tool_call_id": call["id"],
-                "name": name,
-                "content": json.dumps(output, ensure_ascii=False),
-            })
+            messages.append(ToolMessage(
+                content=json.dumps(output, ensure_ascii=False),
+                tool_call_id=call.get("id", ""),
+                name=name,
+            ))
     return runs
 
 
@@ -551,10 +443,10 @@ def _opencode_config() -> tuple[str | None, str | None, str | None]:
     )
 
 
-@observe(name="agentic-investigation")
 def run_agentic_investigation(
     po_doc: dict, grn_doc: dict, invoice_doc: dict,
     deterministic_result: dict, paid_history: list[dict],
+    bundle_id: str = "",
 ) -> dict:
     """Resolve escalated anomalies and return the merged investigation result.
 
@@ -564,10 +456,12 @@ def run_agentic_investigation(
     ``line_comparisons`` (updated), ``agent_traces``.
     """
     key, base, model = _opencode_config()
+    handler = get_langfuse_handler(bundle_id, "path:agentic")
+    config: dict = {"callbacks": [handler]} if handler is not None else {}
     if key and base and model:
         runs = _llm_investigation(
             po_doc, grn_doc, invoice_doc, deterministic_result,
-            paid_history, key, base, model,
+            paid_history, config,
         )
     else:
         runs = _fallback_investigation(
@@ -649,7 +543,7 @@ def run_agentic_investigation(
                 "payable_amount_idr": max(0, invoice_total_idr - financial_variance_idr),
                 "reason_summary": "; ".join(reasons) + ".",
             }
-            draft_output = draft_dispute(**draft_args)
+            draft_output = _run_tool("draft_dispute", draft_args)
             dispute_draft = draft_output["dispute_draft"]
             reasoning = (
                 f"Menyusun draf komplain kepada {draft_args['vendor_name']}: "

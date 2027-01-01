@@ -5,4 +5,6 @@ python-multipart
 python-dotenv
 psycopg[binary]
 openai
+langchain-core
+langchain-openai
 langfuse>=5.4,<6.0

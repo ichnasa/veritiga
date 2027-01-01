@@ -31,7 +31,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from database import connect_db, get_db, init_db
 from seed import load_benchmark_bundles, seed_benchmark_bundles, seed_bundle
-from services import agent, deterministic, extractor, pdf_generator
+from services import agent, deterministic, extractor, llm_client, pdf_generator
 
 load_dotenv()
 
@@ -391,7 +391,8 @@ def run_verification_pipeline(
             session_id=bundle_id, tags=["path:agentic", "veritiga"]
         ):
             agent_result = agent.run_agentic_investigation(
-                docs["PO"], docs["GRN"], docs["INVOICE"], result, paid_history
+                docs["PO"], docs["GRN"], docs["INVOICE"], result, paid_history,
+                bundle_id,
             )
         return {
             "line_rows": agent_result["line_comparisons"],
@@ -447,10 +448,15 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
             detail=f"Bundle '{bundle_id}' is missing extracted documents: {', '.join(missing)}.",
         )
 
+    extraction_handler = llm_client.get_langfuse_handler(bundle_id, "path:extraction")
     try:
-        docs = extractor.extract_bundle_documents(
-            raw_docs["PO"], raw_docs["GRN"], raw_docs["INVOICE"]
-        )
+        # Session scope so raw-upload LLM generations carry session.id even
+        # before the pipeline path tag is known (fast path skips the LLM).
+        with propagate_attributes(session_id=bundle_id):
+            docs = extractor.extract_bundle_documents(
+                raw_docs["PO"], raw_docs["GRN"], raw_docs["INVOICE"],
+                handler=extraction_handler,
+            )
     except extractor.ExtractionError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     for doc_type in DOC_TYPES:
@@ -468,10 +474,6 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
             (bundle_id,),
         ).fetchall()
     ]
-    result = deterministic.run_deterministic_check(
-        docs["PO"], docs["GRN"], docs["INVOICE"], paid_history
-    )
-
     # Benchmark documents carry no vendor_name; the bundle row does.
     for doc in docs.values():
         if not doc.get("vendor_name"):
