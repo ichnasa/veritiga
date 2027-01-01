@@ -167,6 +167,7 @@
     "po_number": "PO-2026-0707",
     "grn_number": "GRN-2026-0707",
     "invoice_number": "INV/2026/0345",
+    "historical_paid": true,
     "po": {
       "doc_number": "PO-2026-0707",
       "items": [
@@ -300,12 +301,12 @@
     "id": "BND-12",
     "vendor_id": "VND-011",
     "vendor_name": "CV Teknik Mandiri",
-    "po_number": "PO-2025-1212",
+    "po_number": "PO-2026-1111",
     "grn_number": "GRN-2025-1212",
     "invoice_number": "INV/2026/0919",
     "historical_paid": true,
     "po": {
-      "doc_number": "PO-2025-1212",
+      "doc_number": "PO-2026-1111",
       "items": [
         { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT", "unit_price": 1250000 }
       ]

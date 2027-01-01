@@ -11,7 +11,7 @@ REST API for VeriTiga — 3-way matching of Purchase Orders (PO), Goods Received
 | Authentication | **None** — the API is open (no login required) |
 | Request bodies | JSON (`Content-Type: application/json`) except `POST /api/bundles` upload mode (multipart/form-data) |
 | Money | IDR amounts are **integers** (`BIGINT`), e.g. `13600000` |
-| Quantities | Numbers with up to 2 decimals (`NUMERIC(12,2)`), serialized as JSON numbers, e.g. `120.0` |
+| Quantities | Numbers with up to 2 decimals, serialized as JSON numbers, e.g. `120.0` |
 | Timestamps | ISO 8601, UTC, e.g. `2027-01-01T17:00:01.093285Z` |
 | Errors | `{"detail": "<message>"}` with HTTP status `404` / `409` / `415` / `422` / `503` |
 
@@ -23,7 +23,7 @@ At startup the service seeds the 12 benchmark bundles (`BND-01` .. `BND-12`) fro
 
 - `bundles` rows use `ON CONFLICT (id) DO NOTHING` — restarting never duplicates or overwrites.
 - PO/GRN/INVOICE payloads are inserted into `extracted_docs` only when the bundle has zero documents.
-- Bundles marked `"historical_paid": true` seed as `APPROVED_VOUCHER` (paid history for AI-2 near-duplicate detection — `BND-12`); all others seed as `UPLOADED`.
+- Bundles marked `"historical_paid": true` seed as `APPROVED_VOUCHER` (paid history used by the duplicate checks — `BND-07` and `BND-12`); all others seed as `UPLOADED`.
 
 A missing benchmark file logs a warning and the service still boots.
 
@@ -39,7 +39,7 @@ UPLOADED ──run──> PROCESSING ──┬──> WAITING_HITL ──decisio
 | `UPLOADED` | Bundle created; documents stored, not yet processed. |
 | `PROCESSING` | Pipeline running (transient). |
 | `WAITING_HITL` | Matching finished; waiting for a human decision. |
-| `BLOCKED_DUPLICATE` | Invoice number already exists on another bundle. |
+| `BLOCKED_DUPLICATE` | Invoice number matches an **already paid** invoice (deterministic block, no agent traces). |
 | `APPROVED_VOUCHER` | Reviewer approved the payment voucher (also the seeded status of paid history records). |
 | `DISPUTED` | Reviewer held the payment and sent the dispute. |
 | `REJECTED` | Reviewer rejected the bundle (duplicate invoice). |
@@ -50,16 +50,38 @@ Rules:
 - Once decided, re-running returns `409` until the bundle is reset via sample mode (`POST /api/bundles` with `sample_bundle_id`), which sets the status back to `UPLOADED`.
 - Decisions are **upserts**: recording a new decision on a decided bundle overwrites the previous one and updates the status.
 
+## Extraction Pipeline (AI-1: D-03)
+
+`POST /api/bundles/{id}/run` extracts each document via `extractor.extract_bundle_documents`:
+
+- **Structured JSON fast path** — seeded benchmark documents and uploads that decode as JSON are normalized (aliases `item`→`item_name`, `unit_price`→`unit_price_idr`; missing `line_total_idr`/`total_idr` computed) and validated with the strict Pydantic `ExtractedDocument` schema. No LLM call.
+- **Raw upload path** — PDFs and images (stored in `extracted_docs` as in-memory base64/text wrappers, never on disk) are sent to the OpenCode API (`OPENCODE_BASE_URL` + `/chat/completions`, model `OPENCODE_MODEL`) as multimodal `file`/`image_url` parts with a strict JSON-schema instruction. The reply is parsed and validated; **one retry** is made with the validation error appended. Failures surface as `422`.
+
+Each extracted document carries a `confidence_score` (1.0 for the fast path; LLM-reported otherwise) persisted to `extracted_docs.confidence_score`.
+
+## Deterministic Engine (AI-1: D-04)
+
+`run_deterministic_check` executes, in order, pure-Python checks (no LLM):
+
+1. **Exact duplicate invoice** — `invoice.doc_number` matches an invoice in the paid history (`bundles` with status `APPROVED_VOUCHER`) → `BLOCKED_DUPLICATE`, anomaly `DUPLICATE_INVOICE`, no agent escalation.
+2. **Potential near-duplicate** — the PO number matches a paid bundle whose invoice number differs → anomaly `POTENTIAL_NEAR_DUPLICATE`, agent escalation.
+3. **Invoice arithmetic validation** — `sum(qty × unit_price)` vs the printed `total_idr`; a gap above Rp1 records anomaly `ARITHMETIC_ERROR` and adds the difference to `financial_variance_idr`.
+4. **Line-by-line 3-way match** (see flag table below), pairing by `line_no`, comparing strings after `.strip().lower()`.
+
+Totals: `po_total_idr` / `invoice_total_idr` from the documents, `financial_variance_idr` = arithmetic gap + Σ line variances, `payable_amount_idr = max(0, invoice_total_idr − financial_variance_idr)`.
+
+The agent (`services/agent.py`, AI-2) runs **only** when the engine sets `requires_agentic_reasoning` (near-duplicate, missing line, or any flagged line); it records traces to `agent_traces` and drafts the dispute letter.
+
 ## Sample Case BND-09 — CV Keramik Indah
 
 All response examples below come from this bundle (values verified against a live run):
 
-| Line | Item | PO | GRN | Invoice | Flag |
-| --- | --- | --- | --- | --- | --- |
-| 1 | Granito 60x60 Ice | 120 DUS @ 85,000 | **118 DUS** | 120 DUS @ 85,000 | `QTY_MISMATCH` (GRN short 2 DUS = 1.67% > 0.0% tolerance) |
-| 2 | Homogeneous Tile 40x40 Grey | 80 BOX @ 42,500 | 80 BOX | 80 BOX @ **44,500** | `PRICE_MISMATCH` (+4.71% > 1.0% tolerance, variance Rp160.000) |
+| Line | Item | PO | GRN | Invoice | Flag | Variance |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Granito 60x60 Ice | 120 DUS @ 85,000 | **118 DUS** | 120 DUS @ 85,000 | `QTY_VARIANCE` | Rp170,000 (= (120−118) × 85,000) |
+| 2 | Homogeneous Tile 40x40 Grey | 80 BOX @ 42,500 | 80 BOX | 80 BOX @ **44,500** | `PRICE_VARIANCE` | Rp160,000 (= (44,500−42,500) × 80) |
 
-- PO total `13,600,000` · Invoice total `13,760,000` · Financial variance `+160,000` · Payable `13,430,000` (= 118×85,000 + 80×42,500).
+- PO total `13,600,000` · Invoice total `13,760,000` · Financial variance `330,000` (4.71% price delta > 1.0% tolerance; 1.67% qty delta > 0.0% tolerance) · Payable `13,430,000`.
 
 ## Document Formats
 
@@ -75,7 +97,7 @@ All response examples below come from this bundle (values verified against a liv
 }
 ```
 
-**Raw uploads** are stored exactly as received (in memory, never on disk) for the AI-1 extractor (D-03). Text-decodable files without NUL bytes are kept as UTF-8 text; anything else (PDF/image bytes, NUL-bearing payloads) is stored base64:
+**Raw uploads** are stored exactly as received (in memory, never on disk) for the extractor. Text-decodable files without NUL bytes are kept as UTF-8 text; anything else (PDF/image bytes, NUL-bearing payloads) is stored base64:
 
 ```json
 {
@@ -85,8 +107,6 @@ All response examples below come from this bundle (values verified against a liv
   "content": "JVBERi0xLjQK..."
 }
 ```
-
-Until AI-1 lands, raw non-JSON documents extract to an empty item list (`lines_total: 0`).
 
 **Benchmark dataset**: a JSON array of 12 bundle objects — `{id, vendor_id, vendor_name, po_number, grn_number, invoice_number, historical_paid?, po, grn, invoice}` where `po`/`grn`/`invoice` are structured documents.
 
@@ -140,7 +160,7 @@ Summary list of all bundles, ordered by `created_at DESC, id ASC`.
     "id": "BND-12",
     "vendor_id": "VND-011",
     "vendor_name": "CV Teknik Mandiri",
-    "po_number": "PO-2025-1212",
+    "po_number": "PO-2026-1111",
     "grn_number": "GRN-2025-1212",
     "invoice_number": "INV/2026/0919",
     "status": "APPROVED_VOUCHER",
@@ -161,7 +181,7 @@ Summary list of all bundles, ordered by `created_at DESC, id ASC`.
     "status": "DISPUTED",
     "po_total_idr": 13600000,
     "invoice_total_idr": 13760000,
-    "financial_variance_idr": 160000,
+    "financial_variance_idr": 330000,
     "payable_amount_idr": 13430000,
     "created_at": "2027-01-01T17:00:01.093285Z",
     "updated_at": "2027-01-01T17:00:01.195114Z"
@@ -197,7 +217,7 @@ curl -X POST http://localhost:8000/api/bundles \
 | `grn_file` | file |  |
 | `invoice_file` | file |  |
 
-- Files are read into memory (`await file.read()`), never written to disk, and stored raw in `extracted_docs` (text or base64, see Document Formats) for the AI-1 extractor.
+- Files are read into memory (`await file.read()`), never written to disk, and stored raw in `extracted_docs` (text or base64, see Document Formats) for the extractor.
 - The bundle id is generated as `BND-USR-<6-char-hex>`.
 - Metadata is derived best-effort when a file decodes as JSON (`vendor_name`, doc numbers); otherwise `vendor_name` falls back to `"Unknown Vendor"`.
 
@@ -238,16 +258,16 @@ curl -X POST http://localhost:8000/api/bundles \
 
 Run the pipeline. No request body.
 
-1. Load the three documents from `extracted_docs` — structured documents are normalized directly; raw documents (text/base64 wrappers) go through the AI-1 extractor (`services/extractor.py`).
-2. Deterministic 3-way matching (`services/deterministic.py`).
-3. If the engine flags any anomaly (`requires_agentic_reasoning == true`) or the invoice number duplicates another bundle, the AI-2 agent runs (`services/agent.py`) and records traces + dispute draft.
+1. Extract the three documents (`extractor.extract_bundle_documents`): structured JSON fast path, or the OpenCode LLM for raw PDFs/images (updates `extracted_docs.confidence_score`).
+2. Deterministic checks (`services/deterministic.py`) against the paid-invoice history (`bundles` with status `APPROVED_VOUCHER`): exact duplicate → `BLOCKED_DUPLICATE` without agent traces; near-duplicate / flagged lines → agent escalation.
+3. The agent (`services/agent.py`) runs only when the engine requests agentic reasoning; it records traces and drafts the dispute letter.
 4. `line_comparisons` and `agent_traces` for the bundle are deleted and re-inserted (idempotent re-runs).
 
 ```bash
 curl -X POST http://localhost:8000/api/bundles/BND-09/run
 ```
 
-**Response `200`** (BND-09: quantity and price mismatch → waiting for a human)
+**Response `200`** (BND-09: quantity and price variance → waiting for a human)
 
 ```json
 {
@@ -257,14 +277,14 @@ curl -X POST http://localhost:8000/api/bundles/BND-09/run
   "lines_flagged": 2,
   "po_total_idr": 13600000,
   "invoice_total_idr": 13760000,
-  "financial_variance_idr": 160000,
+  "financial_variance_idr": 330000,
   "payable_amount_idr": 13430000
 }
 ```
 
-When the invoice number matches another bundle, the response instead carries `"status": "BLOCKED_DUPLICATE"` and no dispute draft is stored. A clean bundle with no flags returns `"status": "WAITING_HITL"`, `lines_flagged: 0`, and no agent traces.
+When the invoice matches an already paid invoice, the response instead carries `"status": "BLOCKED_DUPLICATE"` with no agent traces and no dispute draft. A bundle sharing a PO number with a paid invoice under a different invoice number (e.g. `BND-11`) returns `WAITING_HITL` with the agent's near-duplicate traces. A clean bundle with no flags returns `"status": "WAITING_HITL"`, `lines_flagged: 0`, and no agent traces. Raw documents that fail extraction (LLM not configured or two invalid replies) return `422`.
 
-**Errors** — `404` unknown bundle · `409` bundle already decided (reset via sample mode first).
+**Errors** — `404` unknown bundle · `409` bundle already decided (reset via sample mode first) · `422` missing documents or extraction failure.
 
 ## 6. GET /api/bundles/{bundle_id}
 
@@ -287,11 +307,11 @@ curl http://localhost:8000/api/bundles/BND-09
   "status": "WAITING_HITL",
   "po_total_idr": 13600000,
   "invoice_total_idr": 13760000,
-  "financial_variance_idr": 160000,
+  "financial_variance_idr": 330000,
   "payable_amount_idr": 13430000,
   "created_at": "2027-01-01T17:00:01.093285Z",
   "updated_at": "2027-01-01T17:00:01.137886Z",
-  "dispute_draft": "Kepada Yth. CV Keramik Indah,\n\nDengan ini kami sampaikan hasil pencocokan tiga arah (3-way match) atas dokumen berikut:\n- Purchase Order: PO-2026-0912\n- Goods Received Note: GRN-2026-0588\n- Invoice: INV/2026/0721\n\nDitemukan ketidaksesuaian pada item berikut:\n- Baris 1 (Granito 60x60 Ice): jumlah tidak sesuai (PO: 120 DUS, GRN: 118, Invoice: 120)\n- Baris 2 (Homogeneous Tile 40x40 Grey): harga satuan tidak sesuai (PO: Rp42.500, Invoice: Rp44.500, selisih: Rp160.000)\n\nNilai sesuai PO: Rp13.600.000; total invoice: Rp13.760.000; selisih: Rp160.000.\n\nSebagaimana ketentuan PO, mohon koreksi tagihan atau konfirmasi atas selisih di atas. Setelah koreksi diterima, kami akan memproses pembayaran sesuai jumlah barang yang diterima dan harga yang disepakati (indikasi nilai bayar: Rp13.430.000).\n\nHormat kami,\nTim Accounts Payable",
+  "dispute_draft": "Kepada Yth. CV Keramik Indah,\n\nDengan ini kami sampaikan hasil pencocokan tiga arah (3-way match) atas dokumen berikut:\n- Purchase Order: PO-2026-0912\n- Goods Received Note: GRN-2026-0588\n- Invoice: INV/2026/0721\n\nDitemukan ketidaksesuaian pada item berikut:\n- Baris 1 (Granito 60x60 Ice): jumlah diterima kurang dari tagihan (PO: 120 DUS, GRN: 118, Invoice: 120, selisih nilai: Rp170.000)\n- Baris 2 (Homogeneous Tile 40x40 Grey): harga satuan tidak sesuai (PO: Rp42.500, Invoice: Rp44.500, selisih nilai: Rp160.000)\n\nNilai sesuai PO: Rp13.600.000; total invoice: Rp13.760.000; selisih: Rp330.000.\n\nSebagaimana ketentuan PO, mohon koreksi tagihan atau konfirmasi atas selisih di atas. Setelah koreksi diterima, kami akan memproses pembayaran sesuai jumlah barang yang diterima dan harga yang disepakati (indikasi nilai bayar: Rp13.430.000).\n\nHormat kami,\nTim Accounts Payable",
   "line_comparisons": [
     {
       "line_no": 1,
@@ -306,8 +326,8 @@ curl http://localhost:8000/api/bundles/BND-09
       "uom_inv": "DUS",
       "unit_price_po": 85000,
       "unit_price_inv": 85000,
-      "variance_idr": 0,
-      "flag_type": "QTY_MISMATCH",
+      "variance_idr": 170000,
+      "flag_type": "QTY_VARIANCE",
       "agent_normalization_note": null
     },
     {
@@ -324,7 +344,7 @@ curl http://localhost:8000/api/bundles/BND-09
       "unit_price_po": 42500,
       "unit_price_inv": 44500,
       "variance_idr": 160000,
-      "flag_type": "PRICE_MISMATCH",
+      "flag_type": "PRICE_VARIANCE",
       "agent_normalization_note": null
     }
   ],
@@ -334,14 +354,13 @@ curl http://localhost:8000/api/bundles/BND-09
       "tool_name": "compare_three_way",
       "tool_input": {
         "bundle_id": "BND-09",
-        "qty_tolerance_pct": 0.0,
-        "price_tolerance_pct": 1.0
+        "lines_total": 2
       },
       "tool_output": {
-        "lines_total": 2,
-        "lines_flagged": 2
+        "lines_flagged": 2,
+        "anomalies": []
       },
-      "reasoning": "Matched PO, GRN, and invoice lines by line number and applied the price and quantity tolerances.",
+      "reasoning": "Reviewed the deterministic line-by-line comparison and its anomalies.",
       "created_at": "2027-01-01T17:00:01.137886Z"
     },
     {
@@ -352,17 +371,17 @@ curl http://localhost:8000/api/bundles/BND-09
         "po_total_idr": 13600000,
         "invoice_total_idr": 13760000,
         "payable_amount_idr": 13430000,
-        "financial_variance_idr": 160000
+        "financial_variance_idr": 330000
       },
-      "reasoning": "Aggregated line amounts into PO total, invoice total, financial variance, and payable amount.",
+      "reasoning": "Aggregated PO total, invoice total, financial variance, and payable amount.",
       "created_at": "2027-01-01T17:00:01.137886Z"
     },
     {
       "step_no": 3,
       "tool_name": "check_duplicate_invoice",
       "tool_input": { "bundle_id": "BND-09", "invoice_number": "INV/2026/0721" },
-      "tool_output": { "duplicate_of": null },
-      "reasoning": "Checked the invoice number against all other bundles. No duplicate found.",
+      "tool_output": { "near_duplicate": false, "duplicate_invoice": false },
+      "reasoning": "Checked the invoice against paid history.",
       "created_at": "2027-01-01T17:00:01.137886Z"
     },
     {
@@ -370,19 +389,31 @@ curl http://localhost:8000/api/bundles/BND-09
       "tool_name": "recommend_decision",
       "tool_input": { "bundle_id": "BND-09" },
       "tool_output": { "recommended_action": "HOLD_AND_DISPUTE" },
-      "reasoning": "No duplicate invoice found; the bundle is routed to a human reviewer with a dispute draft.",
+      "reasoning": "No duplicate billing detected; the bundle is routed to a human reviewer with a dispute draft.",
       "created_at": "2027-01-01T17:00:01.137886Z"
     },
     {
       "step_no": 5,
       "tool_name": "draft_dispute",
       "tool_input": { "bundle_id": "BND-09", "flagged_lines": [1, 2] },
-      "tool_output": { "dispute_draft_chars": 827 },
+      "tool_output": { "dispute_draft_chars": 858 },
       "reasoning": "Drafted a dispute letter for 2 flagged line(s) using the deterministic template (OpenCode LLM not configured).",
       "created_at": "2027-01-01T17:00:01.137886Z"
     }
   ],
   "hitl_decision": null
+}
+```
+
+For a near-duplicate bundle (`BND-11`), trace 3 reports `{"near_duplicate": true, "duplicate_invoice": false}` and the agent recommends `REJECT_DUPLICATE`:
+
+```json
+{
+  "step_no": 4,
+  "tool_name": "recommend_decision",
+  "tool_input": { "bundle_id": "BND-11" },
+  "tool_output": { "recommended_action": "REJECT_DUPLICATE" },
+  "reasoning": "The same PO number was already paid under a different invoice — flagging as a potential duplicate billing for the human reviewer."
 }
 ```
 
@@ -405,12 +436,14 @@ After a decision is recorded, `hitl_decision` is populated:
 
 | Flag | Meaning |
 | --- | --- |
-| `MATCH` | Line agrees across PO / GRN / invoice within tolerances. |
-| `QTY_MISMATCH` | GRN or invoice quantity deviates from PO by more than `DEFAULT_QTY_TOLERANCE_PCT`. |
-| `PRICE_MISMATCH` | Invoice unit price deviates from PO by more than `DEFAULT_PRICE_TOLERANCE_PCT`. |
-| `UOM_MISMATCH` | Units of measure differ across documents. |
-| `ITEM_MISMATCH` | Item descriptions differ across documents. |
-| `MISSING_IN_PO` / `MISSING_IN_GRN` / `MISSING_IN_INVOICE` | Line absent from one document. |
+| `CLEAN` | Line agrees across PO / GRN / invoice within tolerances. |
+| `QTY_VARIANCE` | `qty_inv` exceeds `qty_grn` beyond `DEFAULT_QTY_TOLERANCE_PCT`; variance = `(qty_inv − qty_grn) × unit_price_po`. |
+| `PRICE_VARIANCE` | Invoice unit price exceeds PO by more than `DEFAULT_PRICE_TOLERANCE_PCT`; variance = `(unit_price_inv − unit_price_po) × qty_inv`. |
+| `UOM_MISMATCH` | Units of measure differ across documents; variance forced to 0 (no cross-unit subtraction). |
+| `ITEM_NAME_MISMATCH` | Item descriptions differ after trim/lowercase. |
+| `MISSING_LINE` | Line absent from one of the three documents. |
+
+Bundle-level anomalies (not line flags): `DUPLICATE_INVOICE` (exact paid-invoice match → `BLOCKED_DUPLICATE`), `POTENTIAL_NEAR_DUPLICATE` (same PO number, different paid invoice), `ARITHMETIC_ERROR` (invoice total ≠ Σ line totals), `MISSING_LINE`.
 
 ## 7. POST /api/bundles/{bundle_id}/decision
 

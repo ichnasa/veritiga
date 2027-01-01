@@ -2,9 +2,10 @@
 
 Milestone D-02: PostgreSQL-backed endpoints, idempotent benchmark auto-seed,
 raw upload support for the AI-1 extractor, and upsertable HITL decisions.
-AI-1 replaces ``services/extractor.py`` (LLM path), AI-2 ``services/agent.py``,
-and BE ``services/pdf_generator.py`` — ``main.py`` calls them with plain
-dictionaries only.
+Milestone AI-1 (D-03/D-04): ``/run`` extracts documents through
+``extractor.extract_bundle_documents`` (structured fast path or OpenCode LLM),
+runs the deterministic engine with the paid-invoice history, and invokes the
+agent only when the engine requests agentic reasoning.
 """
 
 import base64
@@ -45,8 +46,6 @@ ACTION_TO_STATUS = {
 }
 UNKNOWN_VENDOR_NAME = "Unknown Vendor"
 
-DEFAULT_PRICE_TOLERANCE_PCT = float(os.environ.get("DEFAULT_PRICE_TOLERANCE_PCT", "1.0"))
-DEFAULT_QTY_TOLERANCE_PCT = float(os.environ.get("DEFAULT_QTY_TOLERANCE_PCT", "0.0"))
 ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
 
 
@@ -368,8 +367,12 @@ async def _create_from_uploads(request: Request, db: Connection) -> BundleCreate
 
 @app.post("/api/bundles/{bundle_id}/run", response_model=RunResponse)
 def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
-    """Run the pipeline: load/extract → deterministic compare → agent → persist.
+    """Run the pipeline: extract → deterministic check → agent → persist.
 
+    Documents are extracted via ``extractor.extract_bundle_documents``
+    (structured JSON fast path; raw PDFs/images go to the OpenCode API).
+    The deterministic engine consumes the paid-invoice history for duplicate
+    checks. The agent runs only when the engine requests agentic reasoning.
     Re-runs are idempotent: derived rows are deleted and recomputed. Decided
     bundles refuse to re-run (409) until reset via sample mode.
     """
@@ -396,50 +399,57 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
             detail=f"Bundle '{bundle_id}' is missing extracted documents: {', '.join(missing)}.",
         )
 
-    docs = {
-        dt: (
-            extractor.normalize_structured(dt, raw_docs[dt])
-            if extractor.is_structured(raw_docs[dt])
-            else extractor.extract_document(dt, raw_docs[dt])
+    try:
+        docs = extractor.extract_bundle_documents(
+            raw_docs["PO"], raw_docs["GRN"], raw_docs["INVOICE"]
         )
-        for dt in DOC_TYPES
-    }
-    comparison = deterministic.compare_bundle(
-        docs["PO"], docs["GRN"], docs["INVOICE"],
-        price_tolerance_pct=DEFAULT_PRICE_TOLERANCE_PCT,
-        qty_tolerance_pct=DEFAULT_QTY_TOLERANCE_PCT,
+    except extractor.ExtractionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    for doc_type in DOC_TYPES:
+        db.execute(
+            "UPDATE extracted_docs SET confidence_score = %s "
+            "WHERE bundle_id = %s AND doc_type = %s",
+            (docs[doc_type]["confidence_score"], bundle_id, doc_type),
+        )
+
+    paid_history = [
+        dict(row)
+        for row in db.execute(
+            "SELECT po_number, invoice_number, vendor_name FROM bundles "
+            "WHERE status = 'APPROVED_VOUCHER' AND id <> %s",
+            (bundle_id,),
+        ).fetchall()
+    ]
+    result = deterministic.run_deterministic_check(
+        docs["PO"], docs["GRN"], docs["INVOICE"], paid_history
     )
 
-    duplicate_of = None
-    if bundle["invoice_number"]:
-        dup = db.execute(
-            "SELECT id FROM bundles WHERE invoice_number = %s AND id <> %s",
-            (bundle["invoice_number"], bundle_id),
-        ).fetchone()
-        duplicate_of = dup["id"] if dup else None
-
-    if duplicate_of or comparison["requires_agentic_reasoning"]:
+    bundle_ref = {
+        "id": bundle_id,
+        "vendor_name": bundle["vendor_name"],
+        "po_number": bundle["po_number"],
+        "grn_number": bundle["grn_number"],
+        "invoice_number": bundle["invoice_number"],
+    }
+    if result["requires_agentic_reasoning"]:
         agent_result = agent.run_agent(
-            {
-                "id": bundle_id,
-                "vendor_name": bundle["vendor_name"],
-                "po_number": bundle["po_number"],
-                "grn_number": bundle["grn_number"],
-                "invoice_number": bundle["invoice_number"],
-            },
-            comparison,
-            duplicate_of=duplicate_of,
+            bundle_ref,
+            result,
             opencode_configured=bool(
                 os.environ.get("OPENCODE_API_KEY") and os.environ.get("OPENCODE_BASE_URL")
             ),
         )
     else:
-        agent_result = {"status": "WAITING_HITL", "dispute_draft": None, "traces": []}
+        agent_result = {
+            "status": result["recommended_status"],
+            "dispute_draft": None,
+            "traces": [],
+        }
 
     db.execute("DELETE FROM line_comparisons WHERE bundle_id = %s", (bundle_id,))
     db.execute("DELETE FROM agent_traces WHERE bundle_id = %s", (bundle_id,))
 
-    for line in comparison["lines"]:
+    for line in result["line_comparisons"]:
         db.execute(
             "INSERT INTO line_comparisons (bundle_id, line_no, item_po, item_grn, item_inv, "
             "qty_po, qty_grn, qty_inv, uom_po, uom_grn, uom_inv, unit_price_po, unit_price_inv, "
@@ -458,25 +468,30 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
              Jsonb(trace["tool_output"]), trace["reasoning"]),
         )
 
-    totals = comparison["totals"]
+    status = agent_result["status"]
     db.execute(
         "UPDATE bundles SET status = %s, po_total_idr = %s, invoice_total_idr = %s, "
         "financial_variance_idr = %s, payable_amount_idr = %s, dispute_draft = %s, "
         "updated_at = NOW() WHERE id = %s",
-        (agent_result["status"], totals["po_total_idr"], totals["invoice_total_idr"],
-         totals["financial_variance_idr"], totals["payable_amount_idr"],
+        (status, result["po_total_idr"], result["invoice_total_idr"],
+         result["financial_variance_idr"], result["payable_amount_idr"],
          agent_result["dispute_draft"], bundle_id),
     )
 
+    lines_flagged = sum(
+        1
+        for line in result["line_comparisons"]
+        if line["flag_type"] not in (None, deterministic.FLAG_CLEAN)
+    )
     return RunResponse(
         bundle_id=bundle_id,
-        status=agent_result["status"],
-        lines_total=len(comparison["lines"]),
-        lines_flagged=len(comparison["flagged_lines"]),
-        po_total_idr=totals["po_total_idr"],
-        invoice_total_idr=totals["invoice_total_idr"],
-        financial_variance_idr=totals["financial_variance_idr"],
-        payable_amount_idr=totals["payable_amount_idr"],
+        status=status,
+        lines_total=len(result["line_comparisons"]),
+        lines_flagged=lines_flagged,
+        po_total_idr=result["po_total_idr"],
+        invoice_total_idr=result["invoice_total_idr"],
+        financial_variance_idr=result["financial_variance_idr"],
+        payable_amount_idr=result["payable_amount_idr"],
     )
 
 
