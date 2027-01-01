@@ -4,7 +4,7 @@ REST API for VeriTiga — 3-way matching of Purchase Orders (PO), Goods Received
 
 ## Conventions
 
-| Item | Value |
+| Item | Value |s
 | --- | --- |
 | Base URL (Render) | `https://veritiga-api.onrender.com` |
 | Base URL (local) | `http://localhost:8000` |
@@ -55,7 +55,7 @@ Rules:
 `POST /api/bundles/{id}/run` extracts each document via `extractor.extract_bundle_documents`:
 
 - **Structured JSON fast path** — seeded benchmark documents and uploads that decode as JSON are normalized (aliases `item`→`item_name`, `unit_price`→`unit_price_idr`; missing `line_total_idr`/`total_idr` computed) and validated with the strict Pydantic `ExtractedDocument` schema. No LLM call.
-- **Raw upload path** — PDFs and images (stored in `extracted_docs` as in-memory base64/text wrappers, never on disk) are sent to the OpenCode API (`OPENCODE_BASE_URL` + `/chat/completions`, model `OPENCODE_MODEL`) as multimodal `file`/`image_url` parts with a strict JSON-schema instruction. The reply is parsed and validated; **one retry** is made with the validation error appended. Failures surface as `422`.
+- **Raw upload path** — PDFs and images (stored in `extracted_docs` as in-memory base64/text wrappers, never on disk) are sent to the configured OpenAI-compatible LLM API (`LLM_BASE_URL` + `/chat/completions`, model `LLM_MODEL`) as multimodal `file`/`image_url` parts with a strict JSON-schema instruction. The reply is parsed and validated; **one retry** is made with the validation error appended. Failures surface as `422`.
 
 Each extracted document carries a `confidence_score` (1.0 for the fast path; LLM-reported otherwise) persisted to `extracted_docs.confidence_score`.
 
