@@ -1,119 +1,319 @@
-# VeriTiga
+# VeriTiga — Pencocokan Tiga Arah PO / GRN / Invoice
 
-**VeriTiga** is a 3-way matching web application for accounts payable teams. It reconciles **Purchase Orders (PO)**, **Goods Received Notes (GRN)**, and **vendor invoices** into a single bundle, flags every discrepancy, drafts the dispute letter, and routes the final call to a human reviewer (HITL — human in the loop).
+VeriTiga membandingkan tiga dokumen tagihan: Purchase Order (PO), Goods
+Received Note (GRN), dan Invoice. Sistem menandai selisih kuantitas, harga,
+satuan, dan faktur ganda. Sistem kemudian menyiapkan keputusan akhir untuk
+ ditinjau oleh staf Accounts Payable (AP).
 
-## Key Features
+**Demo publik** (tanpa login):
 
-- **3-way matching** — line-by-line reconciliation of PO ↔ GRN ↔ invoice with configurable price and quantity tolerances.
-- **Discrepancy flags** — quantity, unit price, unit of measure, item description, and missing-line mismatches.
-- **Duplicate invoice detection** — an invoice number already seen on another bundle blocks the bundle automatically.
-- **AI-assisted pipeline** — document extraction and dispute drafting via the OpenCode API (stub modules are wired now; the LLM behavior lands with the AI-1 / AI-2 milestones).
-- **Agent audit trail** — every pipeline step is stored as a trace with tool name, input, output, and reasoning.
-- **Human in the loop** — approve the voucher, hold & dispute, or reject the duplicate; every decision is recorded with the reviewer's name and note.
-- **One-command deploy** — the Render Blueprint in `render.yaml` provisions PostgreSQL, the API, and the web app.
+- Aplikasi: <https://veritiga-web.onrender.com>
+- API: <https://veritiga-api.onrender.com> (dokumen interaktif di `/docs`)
 
-## Tech Stack
+## 1. Ringkasan Proyek
 
-| Layer | Technology |
+Pencocokan tiga arah (3-way matching) memeriksa tagihan vendor sebelum
+pembayaran. Pemeriksaan manual memakan waktu dan mudah melewatkan selisih.
+VeriTiga memecahkan masalah ini dengan alur berikut:
+
+1. Sistem memuat bundel yang berisi PO, GRN, dan Invoice.
+2. Mesin aturan deterministik membandingkan isi ketiga dokumen tanpa LLM.
+3. Agen AI menyelesaikan anomali yang butuh penalaran, seperti konversi
+   satuan (`1 Dus = 6 keping`) dan kemiripan faktur historis.
+4. Staf AP menyetujui, menahan, atau menolak tagihan melalui gerbang
+   Human-in-the-Loop (HITL). Sistem membuat PDF voucher atau surat komplain.
+
+Batasan MVP ini:
+
+- Tidak ada login atau autentikasi. Demo terbuka untuk publik.
+- Tidak ada object storage eksternal. Unggahan diproses di memori.
+
+## 2. Arsitektur Hibrida & Alur Data
+
+Arsitektur memisahkan dua jalur agar biaya LLM tetap rendah dan hasil dapat
+diaudit:
+
+- **Jalur deterministik** (`backend/services/deterministic.py`): aturan murni
+  Python, 0 token LLM. Jalur ini memeriksa faktur ganda eksak, aritmetika
+  invoice, dan setiap baris PO vs GRN vs Invoice dengan toleransi
+  `DEFAULT_PRICE_TOLERANCE_PCT` (1,0%) dan `DEFAULT_QTY_TOLERANCE_PCT` (0,0%).
+- **Jalur agen AI** (`backend/services/agent.py`): berjalan hanya bila mesin
+  aturan meminta eskalasi (`requires_agentic_reasoning == true`). Agen
+  memakai LangChain `bind_tools()` dengan tiga tool dan loop eksplisit
+  maksimal 5 iterasi. Semua hitung Rupiah terjadi di dalam tool, bukan di
+  teks LLM.
+
+Tool agen:
+
+| Tool | Fungsi |
 | --- | --- |
-| Frontend | React, Vite, TypeScript |
-| Backend | Python, FastAPI, Pydantic, Uvicorn, LangChain |
-| Database | PostgreSQL (psycopg 3) |
-| AI | OpenCode API (extraction + dispute agent) |
-| Hosting | Render (Blueprint) |
+| `normalize_uom` | Mengonversi qty GRN ke satuan PO dan menghitung kekurangan serta selisih Rupiah. |
+| `check_paid_po_history` | Memeriksa faktur identik, pola revisi (contoh `INV-101` vs `INV-101-REV`), dan PO yang sama dengan faktur lunas berbeda. |
+| `draft_dispute` | Menyusun draf surat komplain formal dalam Bahasa Indonesia. |
 
-## System Prerequisites
+Setiap pemanggilan tool tersimpan ke tabel `agent_traces`
+(`step_no`, `tool_name`, `tool_input`, `tool_output`, `reasoning`).
 
-- **Python 3.11+**
-- **PostgreSQL 14+** reachable via `DATABASE_URL` (local install or Render)
-- **Node.js 20+** with npm (frontend build)
-- A **Render** account (only needed for deployment)
+Gerbang HITL memutuskan status akhir bundel:
 
-## Environment Variables
+- `APPROVE_VOUCHER` → `APPROVED_VOUCHER`, PDF Payment Voucher.
+- `HOLD_AND_DISPUTE` → `DISPUTED`, PDF Dispute Letter.
+- `REJECT_DUPLICATE` → `REJECTED`, PDF Nota Penolakan.
 
-Copy `backend/.env.example` to `backend/.env` and fill in:
+Fitur Trace-to-Source di frontend menghubungkan anomali ke buktinya: strip
+anomali melompat ke baris tabel yang disorot, tombol `Jejak Agen` membuka
+langkah tool terkait, dan tombol `Lihat Sumber` membuka modal PO/GRN/Invoice
+dari `extracted_docs`.
 
-| Variable | Example | Description |
+```mermaid
+flowchart TD
+    A["Unggah 3 file atau muat sampel"] --> B["extractor.py<br/>fast-path JSON tanpa LLM<br/>atau ChatOpenAI with_structured_output"]
+    B --> C["deterministic.py<br/>4 pemeriksaan murni Python"]
+    C -->|"anomali butuh penalaran"| D["agent.py<br/>LangChain bind_tools<br/>maks 5 iterasi"]
+    C -->|"bersih"| E["Status: WAITING_HITL"]
+    D --> E
+    D --> F["agent_traces + draf komplain"]
+    E --> G["Gerbang HITL<br/>Approve / Hold and Dispute / Reject"]
+    G --> H["pdf_generator.py<br/>PDF sesuai keputusan"]
+```
+
+## 3. Tech Stack & Struktur Repositori
+
+Backend (`backend/requirements.txt`):
+
+| Library | Fungsi |
+| --- | --- |
+| `fastapi`, `uvicorn[standard]`, `pydantic` | API dan validasi skema. |
+| `psycopg[binary]` | Koneksi PostgreSQL. |
+| `langchain-core`, `langchain-openai`, `openai` | Klien LLM OpenCode dan tool calling. |
+| `langfuse` (v5, `>=5.4,<6.0`) | Observabilitas LLM via OTLP. |
+| `reportlab` | Pembuatan PDF voucher, surat komplain, dan nota penolakan. |
+| `python-multipart`, `python-dotenv` | Unggahan file dan pembacaan `.env`. |
+
+Frontend (`frontend/package.json`): React 19, Vite 6, TypeScript, Tailwind
+CSS 4, dan 7 komponen `shadcn/ui` (`table`, `tabs`, `accordion`, `button`,
+`input`, `textarea`, `dialog`) di atas `radix-ui`.
+
+```text
+veritiga/
+├── render.yaml                  # Blueprint Render: db + api + web
+├── README.md
+├── docs/
+│   └── api-contract.md           # Kontrak JSON seluruh endpoint
+└── backend/
+    ├── .env.example
+    ├── requirements.txt
+    ├── schema.sql               # 5 tabel PostgreSQL, idempotent
+    ├── database.py               # Koneksi + get_db + init_db
+    ├── seed.py                  # Auto-seed 12 bundel benchmark
+    ├── main.py                  # 8 endpoint FastAPI
+    ├── data/
+    │   ├── three_way_match_benchmark_12_bundles.json
+    │   └── three_way_match_ground_truth.csv
+    ├── reports/
+    │   └── benchmark_eval_summary.md
+    ├── scripts/
+    │   ├── eval_benchmark.py    # Evaluasi 12 bundel + skor Langfuse
+    │   └── smoke_test_prod.py   # Smoke test produksi
+    └── services/
+        ├── llm_client.py        # get_llm() + get_langfuse_handler()
+        ├── extractor.py         # Fast-path JSON + with_structured_output
+        ├── deterministic.py     # 4 aturan murni, 0 token LLM
+        ├── agent.py             # @tool x3 + bind_tools + loop maks 5
+        └── pdf_generator.py     # PDF on-the-fly via reportlab
+```
+
+Frontend memakai struktur `frontend/src/components/`
+(`BundleDashboard.tsx`, `CreateBundleDialog.tsx`, `BundleDetailView.tsx`,
+`ui/`) dan `frontend/src/lib/` (`api.ts`, `mockData.ts`, `format.ts`,
+`utils.ts`).
+
+## 4. Skema Database & Kontrak API
+
+Lima tabel PostgreSQL (`backend/schema.sql`, semua
+`CREATE TABLE IF NOT EXISTS` sehingga aman dijalankan berulang):
+
+| Tabel | Isi |
+| --- |
+| `bundles` | Satu bundel. `status` dibatasi `CHECK` ke 7 nilai: `UPLOADED`, `PROCESSING`, `WAITING_HITL`, `BLOCKED_DUPLICATE`, `APPROVED_VOUCHER`, `DISPUTED`, `REJECTED`. Menyimpan total tagihan, selisih, nilai layak bayar, dan draf komplain. |
+| `extracted_docs` | Dokumen PO/GRN/INVOICE per bundel (`raw_json` JSONB, `confidence_score`). |
+| `line_comparisons` | Perbandingan per baris: qty, satuan, harga, `flag_type`, `variance_idr`, `agent_normalization_note`. |
+| `agent_traces` | Jejak setiap pemanggilan tool agen (input, output, reasoning). |
+| `hitl_decisions` | Keputusan reviewer. `action` dibatasi ke `APPROVE_VOUCHER`, `HOLD_AND_DISPUTE`, `REJECT_DUPLICATE`. Satu baris per bundel (upsert). |
+
+Endpoint dari `backend/main.py`:
+
+| Method | Path | Fungsi |
 | --- | --- | --- |
-| `DATABASE_URL` | `postgresql://user:password@host:5432/veritiga?sslmode=require` | PostgreSQL connection string. |
-| `OPENCODE_API_KEY` | `oc-...` | OpenCode API key for LLM calls. |
-| `OPENCODE_BASE_URL` | `https://api.opencode.ai/v1` | OpenCode API base URL. |
-| `OPENCODE_MODEL` | `qwen/qwen3-coder` | Model used for extraction and dispute drafting. |
-| `ALLOWED_ORIGINS` | `*` | Comma-separated allowed CORS origins. |
-| `DEFAULT_PRICE_TOLERANCE_PCT` | `1.0` | Allowed unit-price deviation (%) before flagging a line. |
-| `DEFAULT_QTY_TOLERANCE_PCT` | `0.0` | Allowed quantity deviation (%) before flagging a line. |
-| `LANGFUSE_PUBLIC_KEY` | `pk-lf-...` | Optional. Langfuse project key for LLM observability. Tracing is silently skipped when unset. |
-| `LANGFUSE_SECRET_KEY` | `sk-lf-...` | Optional. Langfuse secret key. |
-| `LANGFUSE_HOST` | `https://cloud.langfuse.com` | Optional. Langfuse Cloud region or self-host URL (OTLP ingestion). |
+| `GET` | `/` | Status layanan. |
+| `GET` | `/health` | Cek koneksi PostgreSQL. |
+| `GET` | `/api/bundles` | Daftar semua bundel. |
+| `POST` | `/api/bundles` | Buat bundel. Mode sampel (`{"sample_bundle_id": ...}`) atau unggah 3 file (`po_file`, `grn_file`, `invoice_file`). Respons `201`. |
+| `POST` | `/api/bundles/{id}/run` | Jalankan pipeline: ekstraksi, aturan deterministik, lalu agen bila perlu. |
+| `GET` | `/api/bundles/{id}` | Detail bundel: `line_comparisons`, `agent_traces`, `dispute_draft`, `hitl_decision`, dan `extracted_docs` (bukti sumber untuk modal Trace-to-Source). |
+| `POST` | `/api/bundles/{id}/decision` | Simpan keputusan HITL (upsert) dan kembalikan `generated_pdf_url`. |
+| `GET` | `/api/bundles/{id}/pdf` | Unduh PDF sesuai keputusan. `404` bila bundel belum punya keputusan. |
 
-The frontend reads `VITE_API_URL`; on Render it is injected automatically by the Blueprint. Locally it defaults to `http://localhost:8000`.
+Contoh permintaan dan respons lengkap tersedia di
+[`docs/api-contract.md`](docs/api-contract.md). Dokumen interaktif tersedia
+di `GET /docs` saat server berjalan.
 
-## Getting Started
+## 5. Prasyarat & Variabel Lingkungan
 
-### 1. Backend
+Prasyarat:
+
+- Python 3.10 atau lebih baru.
+- Node.js 20 atau lebih baru.
+- PostgreSQL 14 atau lebih baru.
+
+Salin `backend/.env.example` menjadi `backend/.env`, lalu isi:
+
+| Variabel | Contoh | Status | Fungsi |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | `postgresql://user:password@host:5432/veritiga?sslmode=require` | Wajib | Koneksi PostgreSQL. |
+| `OPENCODE_API_KEY` | `oc-...` | Wajib untuk ekstraksi file mentah | Kunci OpenCode API. |
+| `OPENCODE_BASE_URL` | `https://api.opencode.ai/v1` | Wajib untuk ekstraksi file mentah | Base URL OpenCode. |
+| `OPENCODE_MODEL` | nama model | Wajib untuk ekstraksi file mentah | Model untuk ekstraksi dan agen. |
+| `ALLOWED_ORIGINS` | `*` | Wajib | Daftar origin CORS, pisahkan dengan koma. Default lokal: `http://localhost:5173,http://127.0.0.1:5173`. |
+| `DEFAULT_PRICE_TOLERANCE_PCT` | `1.0` | Opsional | Toleransi kenaikan harga satuan sebelum ditandai. |
+| `DEFAULT_QTY_TOLERANCE_PCT` | `0.0` | Opsional | Toleransi kelebihan kuantitas invoice atas GRN. |
+| `LANGFUSE_PUBLIC_KEY` | `pk-lf-...` | Opsional | Kunci publik Langfuse. Kosongkan untuk mematikan observabilitas. |
+| `LANGFUSE_SECRET_KEY` | `sk-lf-...` | Opsional | Kunci rahasia Langfuse. |
+| `LANGFUSE_HOST` | `https://cloud.langfuse.com` | Opsional | Host Langfuse Cloud (pilih region) atau self-host. |
+
+Frontend membaca `VITE_API_URL`. Render mengisi nilai ini otomatis dari
+Blueprint. Di lokal, setel saat menjalankan dev server (lihat bagian 6).
+Frontend juga mengenal `VITE_USE_MOCK=true` untuk mode demo offline
+(`mockData.ts`) tanpa backend.
+
+## 6. Panduan Menjalankan Secara Lokal
+
+1. Salin environment contoh dan siapkan database:
+
+   ```bash
+   createdb veritiga
+   cp backend/.env.example backend/.env
+   ```
+
+2. Isi `DATABASE_URL` pada `backend/.env`, lalu jalankan backend:
+
+   ```bash
+   cd backend
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements.txt
+   uvicorn main:app --host 0.0.0.0 --port 8000
+   ```
+
+   Skema 5 tabel dibuat otomatis saat startup, lalu 12 bundel benchmark
+   (`BND-01` sampai `BND-12`) di-seed secara idempoten.
+
+3. Jalankan frontend di terminal terpisah:
+
+   ```bash
+   cd frontend
+   npm install
+   VITE_API_URL=http://127.0.0.1:8000 npm run dev
+   ```
+
+4. Buka <http://localhost:5173>. Cek kesehatan API di
+   <http://127.0.0.1:8000/health>.
+
+Build produksi frontend:
 
 ```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env          # then set DATABASE_URL
-uvicorn main:app --host 0.0.0.0 --port 8000
+cd frontend && npm run build   # hasil di frontend/dist/
 ```
 
-The schema is applied automatically at startup (`schema.sql` is idempotent), then the 12 benchmark bundles (`BND-01`..`BND-12`) are auto-seeded from `backend/data/three_way_match_benchmark_12_bundles.json` — idempotently, so restarts never duplicate rows. Interactive API docs: <http://localhost:8000/docs>.
+## 7. Panduan Deployment (Render.com)
 
-### 2. Frontend
+`render.yaml` di root repositori mendefinisikan tiga layanan:
+
+| Layanan | Tipe | Ringkas |
+| --- | --- | --- |
+| `veritiga-db` | PostgreSQL | Database `veritiga`, plan free, region singapore. |
+| `veritiga-api` | Web (Python) | `rootDir: backend`, build `pip install -r requirements.txt`, start `uvicorn main:app --host 0.0.0.0 --port $PORT`, health check `/health`. |
+| `veritiga-web` | Static | `rootDir: frontend`, build `npm install && npm run build`, publish `dist`, rewrite `/*` ke `/index.html`. |
+
+Langkah deploy:
+
+1. Push repositori ke GitHub.
+2. Buka Render, pilih **New → Blueprint**, lalu pilih repositori ini.
+3. Isi variabel rahasia bertanda `sync: false` secara manual di dashboard
+   Render: `OPENCODE_API_KEY`, `OPENCODE_BASE_URL`, `OPENCODE_MODEL`, dan
+   (opsional) `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`.
+4. Klik **Apply**. `DATABASE_URL` dan `VITE_API_URL` terisi otomatis dari
+   Blueprint.
+
+`ALLOWED_ORIGINS` pada `render.yaml` bernilai `*` untuk akses publik tanpa
+login. Fitur Auto-Deploy menyinkronkan setiap push ke branch utama.
+
+## 8. Panduan Smoke Test & Skenario Demo
+
+Smoke test produksi memeriksa kesehatan layanan, 12 bundel ter-seed, dan
+empat skenario kunci, lalu mengunduh PDF:
 
 ```bash
-cd frontend
-npm install
-npm run dev                   # http://localhost:5173
+python backend/scripts/smoke_test_prod.py \
+  --api-url https://veritiga-api.onrender.com \
+  --fe-url https://veritiga-web.onrender.com \
+  --reset-samples
 ```
 
-The dev server shows the backend connection status by calling `GET /health`.
+Tanpa `--api-url`, skrip keluar dengan kode `1`. Tambahkan `--reset-samples`
+agar keempat bundel demo kembali ke status `UPLOADED` setelah pengujian.
 
-### 3. Deploy to Render
+Empat skenario kunci sesuai data benchmark aktual:
 
-Push the repository, then in Render choose **New → Blueprint** and select it. `render.yaml` provisions:
+| Bundel | Skenario | Hasil yang diharapkan |
+| --- | --- | --- |
+| `BND-01` | Jalur deterministik bersih. | `WAITING_HITL`, selisih `Rp 0`, `agent_traces` kosong, `extracted_docs` berisi PO/GRN/INVOICE. Keputusan `APPROVE_VOUCHER` menghasilkan PDF Payment Voucher. |
+| `BND-04` | Eskalasi agen: normalisasi satuan (`Cat Tembok 25kg Interior (1 Box = 4 pcs)`, GRN tercatat 100 pcs). | `agent_traces` berisi `normalize_uom` lalu `draft_dispute`; GRN setara 25 BOX, kekurangan 75 BOX, selisih `Rp 13.875.000`, nilai layak bayar `Rp 4.625.000`. Keputusan `HOLD_AND_DISPUTE` menghasilkan PDF Dispute Letter. |
+| `BND-09` | Konversi satuan dan kekurangan kuantitas (`Keramik 40x40 Putih (1 Dus = 6 keping)`, GRN tercatat 280 keping). | `WAITING_HITL`; agen mengonversi 280 keping menjadi 46,6667 Dus, menemukan kekurangan 3,3333 Dus; selisih `Rp 200.000`, nilai layak bayar `Rp 2.800.000`; `agent_traces` berisi `normalize_uom` dan `draft_dispute`. |
+| `BND-11` | Deteksi near-duplicate: PO yang sama dengan bundel lunas `BND-12`, nomor faktur berbeda. | `WAITING_HITL` dengan `agent_traces` berisi `check_paid_po_history` dan `draft_dispute`; baris ditandai `NEAR_DUPLICATE`. Keputusan `REJECT_DUPLICATE` menghasilkan PDF Nota Penolakan. |
 
-- `veritiga-db` — PostgreSQL (Singapore, free plan)
-- `veritiga-api` — FastAPI service (Singapore, free plan, `/health` check)
-- `veritiga-web` — static React build with the `/*` → `/index.html` rewrite
-
-You will be prompted for the three `OPENCODE_*` values during setup.
-
-## Usage Example
-
-The 12 benchmark bundles are seeded at startup. Load a sample (or upload your own documents), run the matching, review, and decide:
+Uji cepat satu bundel via `curl`:
 
 ```bash
-# 1. Load a sample bundle (resets it to UPLOADED) — or upload three files
-curl -X POST http://localhost:8000/api/bundles \
-  -H "Content-Type: application/json" -d '{"sample_bundle_id": "BND-09"}'
-# or: curl -X POST http://localhost:8000/api/bundles \
-#        -F po_file=@po.pdf -F grn_file=@grn.pdf -F invoice_file=@invoice.pdf
-
-# 2. Run extraction + deterministic matching + agent dispute draft
-curl -X POST http://localhost:8000/api/bundles/BND-09/run
-
-# 3. Review comparisons, agent traces, and the dispute draft
-curl http://localhost:8000/api/bundles/BND-09
-
-# 4. Record the human decision
-curl -X POST http://localhost:8000/api/bundles/BND-09/decision \
-  -H "Content-Type: application/json" \
-  -d '{"action": "HOLD_AND_DISPUTE", "reviewer_name": "Staf AP"}'
+curl -X POST http://127.0.0.1:8000/api/bundles \
+  -H 'Content-Type: application/json' -d '{"sample_bundle_id": "BND-04"}'
+curl -X POST http://127.0.0.1:8000/api/bundles/BND-04/run
+curl http://127.0.0.1:8000/api/bundles/BND-04 | jq '.agent_traces[].tool_name'
 ```
 
-Full request/response examples: [`docs/api-contract.md`](docs/api-contract.md).
+## 9. Observabilitas, Evaluasi, & Tim
 
-## Demo Credentials
+**Observabilitas (Langfuse).** Backend memakai Langfuse SDK v5 melalui OTLP.
+Setiap run membentuk satu trace `veritiga-3way-match` dengan atribut
+`session_id` (ID bundel) dan tag jalur: `path:deterministic` atau
+`path:agentic`. Panggilan LLM terekam sebagai generasi `OpenAI-generation`.
+Bila `LANGFUSE_PUBLIC_KEY` atau `LANGFUSE_SECRET_KEY` kosong, klien mati
+dengan satu peringatan dan aplikasi tetap berjalan normal.
 
-**No login is required.** VeriTiga ships without authentication — open the web app or call the API directly. Add an authentication layer before processing real financial data in production.
+**Evaluasi 12 bundel.** Skrip `backend/scripts/eval_benchmark.py`
+membandingkan hasil pipeline dengan
+`backend/data/three_way_match_ground_truth.csv`, mencatat latensi per
+jalur, lalu menulis ringkasan ke `backend/reports/benchmark_eval_summary.md`:
 
-## License & Acknowledgments
+```bash
+cd backend && python scripts/eval_benchmark.py
+```
 
-VeriTiga is released under the **MIT License** (add the `LICENSE` file before publishing the repository).
+Bila kunci Langfuse tersedia, skrip juga membuat dataset
+`veritiga-benchmark-12`, memasukkan ground truth sebagai item dataset, dan
+mengirim skor `variance_exact_match`, `payable_exact_match`, dan
+`status_match` (1,0 / 0,0) per `session_id` bundel.
 
-Built on [FastAPI](https://fastapi.tiangolo.com/), [Pydantic](https://docs.pydantic.dev/), [psycopg](https://www.psycopg.org/), [LangChain](https://python.langchain.com/), [React](https://react.dev/), [Vite](https://vite.dev/), and [Render](https://render.com). AI features are powered by the OpenCode API; LLM observability via [Langfuse](https://langfuse.com).
+**Tim.** Isi tabel ini sesuai peran anggota:
+
+| Peran | Nama | Tanggung Jawab |
+| --- | --- | --- |
+| BE | _diisi_ | API FastAPI, skema PostgreSQL, seeding, PDF, deployment. |
+| FE | _diisi_ | Dasbor, dialog unggah, investigasi 3-way, Trace-to-Source. |
+| AI-1 | _diisi_ | Ekstraksi dokumen (LLM + fast-path), mesin aturan deterministik. |
+| AI-2 | _diisi_ | Agen tool calling: normalisasi satuan, riwayat PO, draf komplain. |
+
+---
+
+VeriTiga dirilis dengan lisensi MIT. AI berjalan di atas OpenCode API;
+observabilitas oleh Langfuse; hosting oleh Render.
