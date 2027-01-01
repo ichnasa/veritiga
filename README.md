@@ -171,9 +171,9 @@ Salin `backend/.env.example` menjadi `backend/.env`, lalu isi:
 | Variabel | Contoh | Status | Fungsi |
 | --- | --- | --- | --- |
 | `DATABASE_URL` | `postgresql://user:password@host:5432/veritiga?sslmode=require` | Wajib | Koneksi PostgreSQL. |
-| `OPENCODE_API_KEY` | `oc-...` | Wajib untuk ekstraksi file mentah | Kunci OpenCode API. |
-| `OPENCODE_BASE_URL` | `https://api.opencode.ai/v1` | Wajib untuk ekstraksi file mentah | Base URL OpenCode. |
-| `OPENCODE_MODEL` | nama model | Wajib untuk ekstraksi file mentah | Model untuk ekstraksi dan agen. |
+| `LLM_API_KEY` | `sk-...` | Wajib untuk ekstraksi file mentah | Kunci API LLM (OpenAI-compatible: Google AI Studio, OpenCode, OpenAI, dll.). |
+| `LLM_BASE_URL` | `https://opencode.ai/inference/openai/v1` | Wajib untuk ekstraksi file mentah | Base URL OpenAI-compatible provider. |
+| `LLM_MODEL` | nama model | Wajib untuk ekstraksi file mentah | Model untuk ekstraksi dan agen. |
 | `ALLOWED_ORIGINS` | `*` | Wajib | Daftar origin CORS, pisahkan dengan koma. Default lokal: `http://localhost:5173,http://127.0.0.1:5173`. |
 | `DEFAULT_PRICE_TOLERANCE_PCT` | `1.0` | Opsional | Toleransi kenaikan harga satuan sebelum ditandai. |
 | `DEFAULT_QTY_TOLERANCE_PCT` | `0.0` | Opsional | Toleransi kelebihan kuantitas invoice atas GRN. |
@@ -240,7 +240,7 @@ Langkah deploy:
 1. Push repositori ke GitHub.
 2. Buka Render, pilih **New → Blueprint**, lalu pilih repositori ini.
 3. Isi variabel rahasia bertanda `sync: false` secara manual di dashboard
-   Render: `OPENCODE_API_KEY`, `OPENCODE_BASE_URL`, `OPENCODE_MODEL`, dan
+   Render: `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, dan
    (opsional) `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`.
 4. Klik **Apply**. `DATABASE_URL` dan `VITE_API_URL` terisi otomatis dari
    Blueprint.

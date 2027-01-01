@@ -21,14 +21,18 @@ Every tool execution is recorded as a trace row for ``agent_traces``.
 """
 
 import json
+import logging
 import os
 import re
 
+import openai
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
+logger = logging.getLogger(__name__)
+
 from .deterministic import ANOMALY_NEAR_DUPLICATE, FLAG_CLEAN, FLAG_UOM_MISMATCH
-from .llm_client import get_langfuse_handler, get_llm
+from .llm_client import get_langfuse_handler, get_llm, get_llm_config
 
 MAX_TOOL_ITERATIONS = 5
 STATUS_BLOCKED_DUPLICATE = "BLOCKED_DUPLICATE"
@@ -436,11 +440,7 @@ def _compose_reasoning(name: str, args: dict, output: dict) -> str:
 
 
 def _opencode_config() -> tuple[str | None, str | None, str | None]:
-    return (
-        os.environ.get("OPENCODE_API_KEY"),
-        os.environ.get("OPENCODE_BASE_URL"),
-        os.environ.get("OPENCODE_MODEL"),
-    )
+    return get_llm_config()
 
 
 def run_agentic_investigation(
@@ -458,12 +458,24 @@ def run_agentic_investigation(
     key, base, model = _opencode_config()
     handler = get_langfuse_handler(bundle_id, "path:agentic")
     config: dict = {"callbacks": [handler]} if handler is not None else {}
+    runs = None
     if key and base and model:
-        runs = _llm_investigation(
-            po_doc, grn_doc, invoice_doc, deterministic_result,
-            paid_history, config,
-        )
-    else:
+        try:
+            runs = _llm_investigation(
+                po_doc, grn_doc, invoice_doc, deterministic_result,
+                paid_history, config,
+            )
+        except (
+            openai.RateLimitError,
+            openai.APIConnectionError,
+            openai.APITimeoutError,
+            openai.InternalServerError,
+        ) as exc:
+            logger.warning(
+                "LLM investigation unavailable (%s); falling back to local planner.",
+                exc,
+            )
+    if runs is None:
         runs = _fallback_investigation(
             po_doc, grn_doc, invoice_doc, deterministic_result, paid_history
         )

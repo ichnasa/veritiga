@@ -26,7 +26,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from .llm_client import get_llm
+from .llm_client import get_llm, get_llm_config
 
 logger = logging.getLogger(__name__)
 
@@ -188,13 +188,11 @@ def _extract_with_opencode(
     content_type: str | None,
     handler: Any | None,
 ) -> dict:
-    api_key = os.environ.get("OPENCODE_API_KEY", "")
-    base_url = os.environ.get("OPENCODE_BASE_URL", "")
-    model = os.environ.get("OPENCODE_MODEL", "")
+    api_key, base_url, model = get_llm_config()
     if not api_key or not base_url or not model:
         raise ExtractionError(
-            "OPENCODE_API_KEY / OPENCODE_BASE_URL / OPENCODE_MODEL are not "
-            "configured — raw document extraction requires the OpenCode API."
+            "LLM_API_KEY / LLM_BASE_URL / LLM_MODEL are not configured — "
+            "raw document extraction requires an OpenAI-compatible LLM API."
         )
 
     messages = [

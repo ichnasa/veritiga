@@ -23,11 +23,11 @@ services:
         fromDatabase:
           name: veritiga-db
           property: connectionString
-      - key: OPENCODE_API_KEY
+      - key: LLM_API_KEY
         sync: false
-      - key: OPENCODE_BASE_URL
+      - key: LLM_BASE_URL
         sync: false
-      - key: OPENCODE_MODEL
+      - key: LLM_MODEL
         sync: false
       - key: ALLOWED_ORIGINS
         value: "*"
