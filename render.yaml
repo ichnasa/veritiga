@@ -48,8 +48,8 @@ services:
         source: /*
         destination: /index.html
     envVars:
+      # Render's fromService `hostport` resolves to the INTERNAL address
+      # (veritiga-api:10000), which browsers cannot reach — bake the public
+      # URL instead; the FE client normalizes it either way.
       - key: VITE_API_URL
-        fromService:
-          type: web
-          name: veritiga-api
-          property: hostport
+        value: https://veritiga-api.onrender.com
