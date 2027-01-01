@@ -1,42 +1,61 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react"
 
-const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
-
-type Health = { status: string; database: string };
+import { BundleDashboard } from "@/components/BundleDashboard"
+import { BundleDetailView } from "@/components/BundleDetailView"
+import { fetchBundles, toErrorMessage, type BundleSummary } from "@/lib/api"
 
 export default function App() {
-  const [health, setHealth] = useState<Health | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [bundles, setBundles] = useState<BundleSummary[]>([])
+  const [loading, setLoading] = useState(true)
+  const [listError, setListError] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+
+  const refresh = useCallback(async () => {
+    setLoading(true)
+    setListError(null)
+    try {
+      setBundles(await fetchBundles())
+    } catch (err) {
+      setListError(toErrorMessage(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    fetch(`${API_URL}/health`)
-      .then((response) =>
-        response.ok
-          ? (response.json() as Promise<Health>)
-          : Promise.reject(new Error(`HTTP ${response.status}`)),
-      )
-      .then(setHealth)
-      .catch((err: Error) => setError(err.message));
-  }, []);
+    void refresh()
+  }, [refresh])
+
+  const handleCreated = useCallback(
+    (bundleId: string) => {
+      void refresh()
+      setSelectedId(bundleId)
+    },
+    [refresh]
+  )
+
+  const handleBack = useCallback(() => {
+    setSelectedId(null)
+    void refresh()
+  }, [refresh])
 
   return (
-    <main>
-      <h1>VeriTiga — 3-Way Matching</h1>
-      <p className="muted">PO · GRN · Invoice reconciliation with human-in-the-loop approval.</p>
-
-      <section>
-        <h2>Backend status</h2>
-        {error !== null && <p className="bad">✗ Cannot reach the API at {API_URL} — {error}</p>}
-        {error === null && health === null && (
-          <p className="muted">Checking {API_URL}/health…</p>
-        )}
-        {health !== null && (
-          <p className={health.status === "healthy" ? "ok" : "bad"}>
-            {health.status === "healthy" ? "✓ Connected" : "✗ Unhealthy"} — database:{" "}
-            {health.database}
-          </p>
-        )}
-      </section>
-    </main>
-  );
+    <div className="min-h-screen bg-background text-foreground">
+      {selectedId ? (
+        <BundleDetailView
+          bundleId={selectedId}
+          onBack={handleBack}
+          onOpenBundle={setSelectedId}
+        />
+      ) : (
+        <BundleDashboard
+          bundles={bundles}
+          loading={loading}
+          error={listError}
+          onOpen={setSelectedId}
+          onCreated={handleCreated}
+        />
+      )}
+    </div>
+  )
 }
