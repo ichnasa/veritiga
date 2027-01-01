@@ -1,36 +1,42 @@
 """VeriTiga API — 3-way matching (PO / GRN / Invoice) service.
 
-Milestone D-01: deployment skeleton with working persistence and the full
-pipeline wiring (extractor → deterministic matching → agent → HITL decision).
-AI-1 replaces the extractor/deterministic stubs, AI-2 the agent stub, and BE
-the PDF generator.
+Milestone D-02: PostgreSQL-backed endpoints, idempotent benchmark auto-seed,
+raw upload support for the AI-1 extractor, and upsertable HITL decisions.
+Milestone AI-1 (D-03/D-04): ``/run`` extracts documents through
+``extractor.extract_bundle_documents`` (structured fast path or OpenCode LLM),
+runs the deterministic engine with the paid-invoice history, and invokes the
+agent only when the engine requests agentic reasoning.
 """
 
+import base64
 import json
+import logging
 import os
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Literal
 
 import psycopg
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, ValidationError
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from database import connect_db, get_db, init_db
+from seed import load_benchmark_bundles, seed_benchmark_bundles, seed_bundle
 from services import agent, deterministic, extractor, pdf_generator
 
 load_dotenv()
 
+logger = logging.getLogger(__name__)
+
 SERVICE_NAME = "veritiga-api"
-API_VERSION = "0.1.0"
-DATA_DIR = Path(__file__).resolve().parent / "data"
+API_VERSION = "0.2.0"
 DOC_TYPES = ("PO", "GRN", "INVOICE")
 DECIDED_STATUSES = ("APPROVED_VOUCHER", "DISPUTED", "REJECTED")
 ACTION_TO_STATUS = {
@@ -38,9 +44,8 @@ ACTION_TO_STATUS = {
     "HOLD_AND_DISPUTE": "DISPUTED",
     "REJECT_DUPLICATE": "REJECTED",
 }
+UNKNOWN_VENDOR_NAME = "Unknown Vendor"
 
-DEFAULT_PRICE_TOLERANCE_PCT = float(os.environ.get("DEFAULT_PRICE_TOLERANCE_PCT", "1.0"))
-DEFAULT_QTY_TOLERANCE_PCT = float(os.environ.get("DEFAULT_QTY_TOLERANCE_PCT", "0.0"))
 ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
 
 
@@ -133,36 +138,10 @@ class RunResponse(BaseModel):
     payable_amount_idr: int
 
 
-class DocItem(BaseModel):
+class SampleCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    line_no: int | None = None
-    item: str | None = None
-    qty: float | None = None
-    uom: str | None = None
-    unit_price: int | None = None
-
-
-class DocPayload(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    doc_number: str | None = None
-    vendor_name: str | None = None
-    vendor_id: str | None = None
-    items: list[DocItem]
-
-
-class SamplePayload(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    vendor_id: str | None = None
-    vendor_name: str
-    po_number: str | None = None
-    grn_number: str | None = None
-    invoice_number: str | None = None
-    po: DocPayload
-    grn: DocPayload
-    invoice: DocPayload
+    sample_bundle_id: str
 
 
 class DecisionRequest(BaseModel):
@@ -189,6 +168,7 @@ class DecisionResponse(BaseModel):
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    seed_benchmark_bundles()
     yield
 
 
@@ -215,6 +195,14 @@ def _require_bundle(db: Connection, bundle_id: str) -> dict:
     return row
 
 
+def _new_user_bundle_id(db: Connection) -> str:
+    """Generate a unique upload-mode id (BND-USR-<6-char-hex>)."""
+    while True:
+        bundle_id = f"BND-USR-{uuid.uuid4().hex[:6]}"
+        if not db.execute("SELECT 1 FROM bundles WHERE id = %s", (bundle_id,)).fetchone():
+            return bundle_id
+
+
 # --------------------------------------------------------------------------- #
 # Endpoints
 # --------------------------------------------------------------------------- #
@@ -238,105 +226,139 @@ def health():
 
 @app.get("/api/bundles", response_model=list[BundleSummary])
 def list_bundles(db: Connection = Depends(get_db)):
-    rows = db.execute("SELECT * FROM bundles ORDER BY created_at DESC").fetchall()
+    rows = db.execute(
+        "SELECT * FROM bundles ORDER BY created_at DESC, id ASC"
+    ).fetchall()
     return [BundleSummary(**row) for row in rows]
 
 
 @app.post("/api/bundles", response_model=BundleCreateResponse, status_code=201)
-def create_bundle(
-    sample_bundle_id: str | None = Form(default=None),
-    po_file: UploadFile | None = File(default=None),
-    grn_file: UploadFile | None = File(default=None),
-    invoice_file: UploadFile | None = File(default=None),
-    db: Connection = Depends(get_db),
-):
-    """Create a bundle from a benchmark sample or three uploaded JSON documents.
+async def create_bundle(request: Request, db: Connection = Depends(get_db)):
+    """Create a bundle in one of two modes.
 
-    Files are processed in memory; nothing is written to disk. Sample mode
-    reuses ``sample_bundle_id`` as the bundle id; upload mode generates
-    ``BND-XXXXXXXX``.
+    - JSON body ``{"sample_bundle_id": "BND-09"}`` — benchmark sample mode:
+      resets the bundle to ``UPLOADED`` (or inserts it if missing).
+    - ``multipart/form-data`` with ``po_file``, ``grn_file``, ``invoice_file``
+      — upload mode: files are read into memory (never written to disk) and
+      stored raw (text or base64) for the AI-1 extractor.
     """
-    uploads = (po_file, grn_file, invoice_file)
-    if sample_bundle_id and any(f is not None for f in uploads):
+    content_type = request.headers.get("content-type", "")
+    if content_type.startswith("application/json"):
+        return await _create_from_sample(request, db)
+    if content_type.startswith("multipart/form-data"):
+        return await _create_from_uploads(request, db)
+    raise HTTPException(
+        status_code=415,
+        detail="Unsupported Content-Type. Use application/json (sample mode) "
+               "or multipart/form-data (upload mode).",
+    )
+
+
+async def _create_from_sample(request: Request, db: Connection) -> BundleCreateResponse:
+    try:
+        body = await request.json()
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=422, detail="Request body is not valid JSON.")
+    try:
+        req = SampleCreateRequest.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid request body: {exc}")
+
+    bundles = load_benchmark_bundles()
+    if bundles is None:
         raise HTTPException(
-            status_code=422,
-            detail="Provide either sample_bundle_id or the three document files, not both.",
+            status_code=404,
+            detail="Benchmark data file is not deployed "
+                   "(backend/data/three_way_match_benchmark_12_bundles.json).",
         )
-    if not sample_bundle_id and not all(f is not None for f in uploads):
+    sample = next((b for b in bundles if b.get("id") == req.sample_bundle_id), None)
+    if sample is None:
         raise HTTPException(
-            status_code=422,
-            detail="Upload all three files (po_file, grn_file, invoice_file) "
-                   "or pass sample_bundle_id.",
+            status_code=404,
+            detail=f"Sample bundle '{req.sample_bundle_id}' not found in the benchmark dataset.",
         )
 
-    if sample_bundle_id:
-        sample_path = DATA_DIR / f"{sample_bundle_id}.json"
-        if not sample_path.is_file():
-            raise HTTPException(
-                status_code=404,
-                detail=f"Sample bundle '{sample_bundle_id}' not found. Benchmark data "
-                       "lives in backend/data/ (added with the AI-1 milestone).",
-            )
-        try:
-            sample = SamplePayload.model_validate(json.loads(sample_path.read_text(encoding="utf-8")))
-        except (json.JSONDecodeError, ValidationError) as exc:
-            raise HTTPException(
-                status_code=500, detail=f"Malformed sample file '{sample_path.name}': {exc}"
-            )
-        bundle_id = sample_bundle_id
-        meta = {
-            "vendor_id": sample.vendor_id,
-            "vendor_name": sample.vendor_name,
-            "po_number": sample.po_number,
-            "grn_number": sample.grn_number,
-            "invoice_number": sample.invoice_number,
-        }
-        docs: dict[str, DocPayload] = {"PO": sample.po, "GRN": sample.grn, "INVOICE": sample.invoice}
+    existing = db.execute("SELECT 1 FROM bundles WHERE id = %s", (req.sample_bundle_id,)).fetchone()
+    if existing is None:
+        seed_bundle(db, sample, status="UPLOADED")
+        docs_stored = len(DOC_TYPES)
     else:
-        if po_file is None or grn_file is None or invoice_file is None:
-            raise HTTPException(status_code=422, detail="Missing uploaded document.")  # unreachable
-        docs = {}
-        for doc_type, upload in (("PO", po_file), ("GRN", grn_file), ("INVOICE", invoice_file)):
-            try:
-                parsed = json.loads(upload.file.read().decode("utf-8"))
-                docs[doc_type] = DocPayload.model_validate(parsed)
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise HTTPException(
-                    status_code=422, detail=f"{doc_type.lower()}_file is not valid JSON: {exc}"
-                )
-            except ValidationError as exc:
-                raise HTTPException(
-                    status_code=422, detail=f"{doc_type.lower()}_file failed validation: {exc}"
-                )
-        po_doc, grn_doc, inv_doc = docs["PO"], docs["GRN"], docs["INVOICE"]
-        vendor_name = po_doc.vendor_name or inv_doc.vendor_name or grn_doc.vendor_name
-        if not vendor_name:
+        db.execute(
+            "UPDATE bundles SET status = 'UPLOADED', updated_at = NOW() WHERE id = %s",
+            (req.sample_bundle_id,),
+        )
+        docs_stored = 0
+
+    row = db.execute("SELECT * FROM bundles WHERE id = %s", (req.sample_bundle_id,)).fetchone()
+    return BundleCreateResponse(**row, docs_stored=docs_stored)
+
+
+async def _create_from_uploads(request: Request, db: Connection) -> BundleCreateResponse:
+    form = await request.form()
+
+    uploads: dict[str, dict] = {}
+    for field, doc_type in (("po_file", "PO"), ("grn_file", "GRN"), ("invoice_file", "INVOICE")):
+        upload = form.get(field)
+        if not isinstance(upload, StarletteUploadFile):
             raise HTTPException(
                 status_code=422,
-                detail="vendor_name is required: include it in po_file (or invoice_file).",
+                detail="Upload all three files (po_file, grn_file, invoice_file) "
+                       "or use JSON sample mode.",
             )
-        bundle_id = f"BND-{uuid.uuid4().hex[:8].upper()}"
-        meta = {
-            "vendor_id": po_doc.vendor_id or inv_doc.vendor_id,
-            "vendor_name": vendor_name,
-            "po_number": po_doc.doc_number,
-            "grn_number": grn_doc.doc_number,
-            "invoice_number": inv_doc.doc_number,
+        raw = await upload.read()  # in memory only; never written to disk
+        decoded = None
+        try:
+            decoded = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            decoded = None
+        if decoded is not None and "\x00" not in decoded:
+            # PostgreSQL JSONB cannot store U+0000, so NUL-bearing payloads
+            # (common in PDFs) fall back to base64 like any other binary.
+            content, encoding = decoded, "text"
+        else:
+            content, encoding = base64.b64encode(raw).decode("ascii"), "base64"
+        uploads[doc_type] = {
+            "filename": upload.filename,
+            "content_type": upload.content_type or "application/octet-stream",
+            "encoding": encoding,
+            "content": content,
         }
 
-    if db.execute("SELECT 1 FROM bundles WHERE id = %s", (bundle_id,)).fetchone():
-        raise HTTPException(status_code=409, detail=f"Bundle '{bundle_id}' already exists.")
+    # Best-effort metadata from text JSON documents; raw PDFs/images stay
+    # opaque until the AI-1 extractor (D-03) reads them.
+    parsed: dict[str, dict] = {}
+    for doc_type, wrapper in uploads.items():
+        if wrapper["encoding"] == "text":
+            try:
+                candidate = json.loads(wrapper["content"])
+            except json.JSONDecodeError:
+                continue
+            if isinstance(candidate, dict):
+                parsed[doc_type] = candidate
 
+    po_doc, grn_doc, inv_doc = parsed.get("PO"), parsed.get("GRN"), parsed.get("INVOICE")
+    vendor_name = next(
+        (doc["vendor_name"] for doc in (po_doc, inv_doc, grn_doc) if doc and doc.get("vendor_name")),
+        UNKNOWN_VENDOR_NAME,
+    )
+
+    bundle_id = _new_user_bundle_id(db)
     db.execute(
         "INSERT INTO bundles (id, vendor_id, vendor_name, po_number, grn_number, invoice_number) "
         "VALUES (%s, %s, %s, %s, %s, %s)",
-        (bundle_id, meta["vendor_id"], meta["vendor_name"], meta["po_number"],
-         meta["grn_number"], meta["invoice_number"]),
+        (
+            bundle_id,
+            (po_doc or inv_doc or {}).get("vendor_id"),
+            vendor_name,
+            (po_doc or {}).get("doc_number"),
+            (grn_doc or {}).get("doc_number"),
+            (inv_doc or {}).get("doc_number"),
+        ),
     )
     for doc_type in DOC_TYPES:
         db.execute(
             "INSERT INTO extracted_docs (bundle_id, doc_type, raw_json) VALUES (%s, %s, %s)",
-            (bundle_id, doc_type, Jsonb(docs[doc_type].model_dump(mode="json"))),
+            (bundle_id, doc_type, Jsonb(uploads[doc_type])),
         )
 
     row = db.execute("SELECT * FROM bundles WHERE id = %s", (bundle_id,)).fetchone()
@@ -345,13 +367,26 @@ def create_bundle(
 
 @app.post("/api/bundles/{bundle_id}/run", response_model=RunResponse)
 def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
-    """Run the pipeline: extract → deterministic compare → agent → persist."""
+    """Run the pipeline: extract → deterministic check → agent → persist.
+
+    Documents are extracted via ``extractor.extract_bundle_documents``
+    (structured JSON fast path; raw PDFs/images go to the OpenCode API).
+    The deterministic engine consumes the paid-invoice history for duplicate
+    checks. The agent runs only when the engine requests agentic reasoning.
+    Re-runs are idempotent: derived rows are deleted and recomputed. Decided
+    bundles refuse to re-run (409) until reset via sample mode.
+    """
     bundle = _require_bundle(db, bundle_id)
     if bundle["status"] in DECIDED_STATUSES:
         raise HTTPException(
             status_code=409,
-            detail=f"Bundle '{bundle_id}' is already decided ({bundle['status']}).",
+            detail=f"Bundle '{bundle_id}' is already decided ({bundle['status']}). "
+                   "Reset it via sample mode to re-run.",
         )
+    db.execute(
+        "UPDATE bundles SET status = 'PROCESSING', updated_at = NOW() WHERE id = %s",
+        (bundle_id,),
+    )
 
     doc_rows = db.execute(
         "SELECT doc_type, raw_json FROM extracted_docs WHERE bundle_id = %s", (bundle_id,)
@@ -364,43 +399,57 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
             detail=f"Bundle '{bundle_id}' is missing extracted documents: {', '.join(missing)}.",
         )
 
-    # Re-runs recompute derived data from scratch.
+    try:
+        docs = extractor.extract_bundle_documents(
+            raw_docs["PO"], raw_docs["GRN"], raw_docs["INVOICE"]
+        )
+    except extractor.ExtractionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    for doc_type in DOC_TYPES:
+        db.execute(
+            "UPDATE extracted_docs SET confidence_score = %s "
+            "WHERE bundle_id = %s AND doc_type = %s",
+            (docs[doc_type]["confidence_score"], bundle_id, doc_type),
+        )
+
+    paid_history = [
+        dict(row)
+        for row in db.execute(
+            "SELECT po_number, invoice_number, vendor_name FROM bundles "
+            "WHERE status = 'APPROVED_VOUCHER' AND id <> %s",
+            (bundle_id,),
+        ).fetchall()
+    ]
+    result = deterministic.run_deterministic_check(
+        docs["PO"], docs["GRN"], docs["INVOICE"], paid_history
+    )
+
+    bundle_ref = {
+        "id": bundle_id,
+        "vendor_name": bundle["vendor_name"],
+        "po_number": bundle["po_number"],
+        "grn_number": bundle["grn_number"],
+        "invoice_number": bundle["invoice_number"],
+    }
+    if result["requires_agentic_reasoning"]:
+        agent_result = agent.run_agent(
+            bundle_ref,
+            result,
+            opencode_configured=bool(
+                os.environ.get("OPENCODE_API_KEY") and os.environ.get("OPENCODE_BASE_URL")
+            ),
+        )
+    else:
+        agent_result = {
+            "status": result["recommended_status"],
+            "dispute_draft": None,
+            "traces": [],
+        }
+
     db.execute("DELETE FROM line_comparisons WHERE bundle_id = %s", (bundle_id,))
     db.execute("DELETE FROM agent_traces WHERE bundle_id = %s", (bundle_id,))
-    db.execute("UPDATE bundles SET status = 'PROCESSING', updated_at = NOW() WHERE id = %s",
-               (bundle_id,))
 
-    extracted = {dt: extractor.extract_document(dt, raw_docs[dt]) for dt in DOC_TYPES}
-    comparison = deterministic.compare_bundle(
-        extracted["PO"], extracted["GRN"], extracted["INVOICE"],
-        price_tolerance_pct=DEFAULT_PRICE_TOLERANCE_PCT,
-        qty_tolerance_pct=DEFAULT_QTY_TOLERANCE_PCT,
-    )
-
-    duplicate_of = None
-    if bundle["invoice_number"]:
-        dup = db.execute(
-            "SELECT id FROM bundles WHERE invoice_number = %s AND id <> %s",
-            (bundle["invoice_number"], bundle_id),
-        ).fetchone()
-        duplicate_of = dup["id"] if dup else None
-
-    agent_result = agent.run_agent(
-        {
-            "id": bundle_id,
-            "vendor_name": bundle["vendor_name"],
-            "po_number": bundle["po_number"],
-            "grn_number": bundle["grn_number"],
-            "invoice_number": bundle["invoice_number"],
-        },
-        comparison,
-        duplicate_of=duplicate_of,
-        opencode_configured=bool(
-            os.environ.get("OPENCODE_API_KEY") and os.environ.get("OPENCODE_BASE_URL")
-        ),
-    )
-
-    for line in comparison["lines"]:
+    for line in result["line_comparisons"]:
         db.execute(
             "INSERT INTO line_comparisons (bundle_id, line_no, item_po, item_grn, item_inv, "
             "qty_po, qty_grn, qty_inv, uom_po, uom_grn, uom_inv, unit_price_po, unit_price_inv, "
@@ -419,25 +468,30 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
              Jsonb(trace["tool_output"]), trace["reasoning"]),
         )
 
-    totals = comparison["totals"]
+    status = agent_result["status"]
     db.execute(
         "UPDATE bundles SET status = %s, po_total_idr = %s, invoice_total_idr = %s, "
         "financial_variance_idr = %s, payable_amount_idr = %s, dispute_draft = %s, "
         "updated_at = NOW() WHERE id = %s",
-        (agent_result["status"], totals["po_total_idr"], totals["invoice_total_idr"],
-         totals["financial_variance_idr"], totals["payable_amount_idr"],
+        (status, result["po_total_idr"], result["invoice_total_idr"],
+         result["financial_variance_idr"], result["payable_amount_idr"],
          agent_result["dispute_draft"], bundle_id),
     )
 
+    lines_flagged = sum(
+        1
+        for line in result["line_comparisons"]
+        if line["flag_type"] not in (None, deterministic.FLAG_CLEAN)
+    )
     return RunResponse(
         bundle_id=bundle_id,
-        status=agent_result["status"],
-        lines_total=len(comparison["lines"]),
-        lines_flagged=len(comparison["flagged_lines"]),
-        po_total_idr=totals["po_total_idr"],
-        invoice_total_idr=totals["invoice_total_idr"],
-        financial_variance_idr=totals["financial_variance_idr"],
-        payable_amount_idr=totals["payable_amount_idr"],
+        status=status,
+        lines_total=len(result["line_comparisons"]),
+        lines_flagged=lines_flagged,
+        po_total_idr=result["po_total_idr"],
+        invoice_total_idr=result["invoice_total_idr"],
+        financial_variance_idr=result["financial_variance_idr"],
+        payable_amount_idr=result["payable_amount_idr"],
     )
 
 
@@ -445,11 +499,12 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
 def get_bundle(bundle_id: str, db: Connection = Depends(get_db)):
     bundle = _require_bundle(db, bundle_id)
     lines = db.execute(
-        "SELECT * FROM line_comparisons WHERE bundle_id = %s ORDER BY line_no", (bundle_id,)
+        "SELECT * FROM line_comparisons WHERE bundle_id = %s ORDER BY line_no ASC",
+        (bundle_id,),
     ).fetchall()
     traces = db.execute(
         "SELECT step_no, tool_name, tool_input, tool_output, reasoning, created_at "
-        "FROM agent_traces WHERE bundle_id = %s ORDER BY step_no",
+        "FROM agent_traces WHERE bundle_id = %s ORDER BY step_no ASC",
         (bundle_id,),
     ).fetchall()
     decision = db.execute(
@@ -467,40 +522,31 @@ def get_bundle(bundle_id: str, db: Connection = Depends(get_db)):
 
 @app.post("/api/bundles/{bundle_id}/decision", response_model=DecisionResponse)
 def decide_bundle(bundle_id: str, request: DecisionRequest, db: Connection = Depends(get_db)):
-    """Record the human decision and return the voucher PDF URL (BE milestone)."""
-    bundle = _require_bundle(db, bundle_id)
-    if bundle["status"] in DECIDED_STATUSES:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Bundle '{bundle_id}' already has a decision ({bundle['status']}).",
-        )
-    if bundle["status"] in ("UPLOADED", "PROCESSING"):
-        raise HTTPException(
-            status_code=409,
-            detail=f"Run POST /api/bundles/{bundle_id}/run before recording a decision.",
-        )
-    if bundle["status"] == "BLOCKED_DUPLICATE" and request.action != "REJECT_DUPLICATE":
-        raise HTTPException(
-            status_code=422,
-            detail="Bundle is blocked as a duplicate invoice; "
-                   "the only accepted action is REJECT_DUPLICATE.",
-        )
+    """Record (or overwrite) the human decision — upsert on hitl_decisions."""
+    _require_bundle(db, bundle_id)
 
     final_dispute_text = request.final_dispute_text
     if request.action == "HOLD_AND_DISPUTE" and not final_dispute_text:
-        final_dispute_text = bundle["dispute_draft"]
+        row = db.execute("SELECT dispute_draft FROM bundles WHERE id = %s", (bundle_id,)).fetchone()
+        final_dispute_text = row["dispute_draft"]
 
     new_status = ACTION_TO_STATUS[request.action]
     decided = db.execute(
         "INSERT INTO hitl_decisions (bundle_id, action, reviewer_name, reviewer_note, "
         "final_dispute_text, generated_pdf_url) VALUES (%s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (bundle_id) DO UPDATE SET action = EXCLUDED.action, "
+        "reviewer_name = EXCLUDED.reviewer_name, reviewer_note = EXCLUDED.reviewer_note, "
+        "final_dispute_text = EXCLUDED.final_dispute_text, "
+        "generated_pdf_url = EXCLUDED.generated_pdf_url, decided_at = NOW() "
         "RETURNING decided_at",
         (bundle_id, request.action, request.reviewer_name, request.reviewer_note,
          final_dispute_text, pdf_generator.voucher_pdf_url(bundle_id)),
     ).fetchone()
 
-    db.execute("UPDATE bundles SET status = %s, updated_at = NOW() WHERE id = %s",
-               (new_status, bundle_id))
+    db.execute(
+        "UPDATE bundles SET status = %s, updated_at = NOW() WHERE id = %s",
+        (new_status, bundle_id),
+    )
 
     return DecisionResponse(
         bundle_id=bundle_id,

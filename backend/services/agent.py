@@ -1,25 +1,28 @@
-"""Reasoning agent stub (AI-2 milestone).
+"""Reasoning agent stub (AI-2 milestone: D-05/D-06).
 
 The production agent runs a tool-use loop against the OpenCode API
 (``OPENCODE_API_KEY`` / ``OPENCODE_BASE_URL`` / ``OPENCODE_MODEL``) to review
-the deterministic comparison and draft the dispute letter. This stub records
-the same steps as agent traces and drafts the letter from a deterministic
+the deterministic result and draft the dispute letter. This stub records the
+same steps as agent traces and drafts the letter from a deterministic
 template so the pipeline works end to end before AI-2 lands.
+
+It consumes the ``run_deterministic_check`` output contract directly
+(``anomalies``, ``line_comparisons``, top-level totals).
 """
 
-from .deterministic import FLAG_MATCH
+from .deterministic import (
+    ANOMALY_DUPLICATE_INVOICE,
+    ANOMALY_NEAR_DUPLICATE,
+    FLAG_CLEAN,
+)
 
 STATUS_WAITING_HITL = "WAITING_HITL"
-STATUS_BLOCKED_DUPLICATE = "BLOCKED_DUPLICATE"
 
 
-def run_agent(bundle: dict, comparison: dict, *, duplicate_of: str | None = None,
-              opencode_configured: bool = False) -> dict:
-    """Review a comparison result.
+def run_agent(bundle: dict, result: dict, *, opencode_configured: bool = False) -> dict:
+    """Review a deterministic result and record agent traces.
 
-    Returns ``{"status", "dispute_draft", "traces"}`` where ``status`` is
-    ``BLOCKED_DUPLICATE`` or ``WAITING_HITL`` and ``traces`` is a list of
-    ``agent_traces`` rows (without bundle_id).
+    Returns ``{"status", "dispute_draft", "traces"}``.
     """
     traces = []
 
@@ -34,49 +37,61 @@ def run_agent(bundle: dict, comparison: dict, *, duplicate_of: str | None = None
             }
         )
 
-    flagged = [line for line in comparison["lines"] if line["flag_type"] not in (None, FLAG_MATCH)]
-    totals = comparison["totals"]
+    lines = result["line_comparisons"]
+    flagged = [line for line in lines if line["flag_type"] not in (None, FLAG_CLEAN)]
+    anomalies = result["anomalies"]
+    totals = {key: result[key] for key in (
+        "po_total_idr", "invoice_total_idr", "financial_variance_idr", "payable_amount_idr",
+    )}
 
     trace(
         "compare_three_way",
-        {"bundle_id": bundle["id"], **comparison["tolerances"]},
-        {"lines_total": len(comparison["lines"]), "lines_flagged": len(flagged)},
-        "Matched PO, GRN, and invoice lines by line number and applied the "
-        "price and quantity tolerances.",
+        {"bundle_id": bundle["id"], "lines_total": len(lines)},
+        {"lines_flagged": len(flagged), "anomalies": anomalies},
+        "Reviewed the deterministic line-by-line comparison and its anomalies.",
     )
     trace(
         "compute_totals",
         {"bundle_id": bundle["id"]},
         dict(totals),
-        "Aggregated line amounts into PO total, invoice total, financial "
-        "variance, and payable amount.",
+        "Aggregated PO total, invoice total, financial variance, and payable amount.",
     )
+
+    duplicate = ANOMALY_DUPLICATE_INVOICE in anomalies
+    near_duplicate = ANOMALY_NEAR_DUPLICATE in anomalies
     trace(
         "check_duplicate_invoice",
         {"bundle_id": bundle["id"], "invoice_number": bundle["invoice_number"]},
-        {"duplicate_of": duplicate_of},
-        "Checked the invoice number against all other bundles."
-        + (f" It matches bundle {duplicate_of}." if duplicate_of else " No duplicate found."),
+        {"duplicate_invoice": duplicate, "near_duplicate": near_duplicate},
+        "Checked the invoice against paid history."
+        + (" It matches an already paid invoice." if duplicate else "")
+        + (" It shares a PO number with a paid invoice under a different invoice number." if near_duplicate else ""),
     )
 
-    if duplicate_of:
+    if near_duplicate:
         trace(
             "recommend_decision",
             {"bundle_id": bundle["id"]},
             {"recommended_action": "REJECT_DUPLICATE"},
-            f"Bundle {duplicate_of} already carries invoice {bundle['invoice_number']}; "
-            "recommending to reject this bundle as a duplicate.",
+            "The same PO number was already paid under a different invoice — "
+            "flagging as a potential duplicate billing for the human reviewer.",
         )
-        return {"status": STATUS_BLOCKED_DUPLICATE, "dispute_draft": None, "traces": traces}
-
-    recommended = "HOLD_AND_DISPUTE" if flagged else "APPROVE_VOUCHER"
-    trace(
-        "recommend_decision",
-        {"bundle_id": bundle["id"]},
-        {"recommended_action": recommended},
-        "No duplicate invoice found; the bundle is routed to a human reviewer"
-        + (" with a dispute draft." if flagged else " for voucher approval."),
-    )
+    elif flagged:
+        trace(
+            "recommend_decision",
+            {"bundle_id": bundle["id"]},
+            {"recommended_action": "HOLD_AND_DISPUTE"},
+            "No duplicate billing detected; the bundle is routed to a human "
+            "reviewer with a dispute draft.",
+        )
+    else:
+        trace(
+            "recommend_decision",
+            {"bundle_id": bundle["id"]},
+            {"recommended_action": "APPROVE_VOUCHER"},
+            "No line-level anomalies remain after normalization; approving is "
+            "recommended pending human confirmation.",
+        )
 
     dispute_draft = None
     if flagged:
@@ -108,33 +123,30 @@ def _fmt_qty(qty) -> str:
 
 def _describe_flag(line: dict) -> str:
     flag = line["flag_type"]
-    if flag == "QTY_MISMATCH":
+    if flag == "QTY_VARIANCE":
         return (
-            f"jumlah tidak sesuai (PO: {_fmt_qty(line['qty_po'])} {line['uom_po'] or ''}, "
-            f"GRN: {_fmt_qty(line['qty_grn'])}, Invoice: {_fmt_qty(line['qty_inv'])})"
+            f"jumlah diterima kurang dari tagihan (PO: {_fmt_qty(line['qty_po'])} {line['uom_po'] or ''}, "
+            f"GRN: {_fmt_qty(line['qty_grn'])}, Invoice: {_fmt_qty(line['qty_inv'])}, "
+            f"selisih nilai: {_fmt_idr(line['variance_idr'])})"
         ).strip()
-    if flag == "PRICE_MISMATCH":
+    if flag == "PRICE_VARIANCE":
         return (
             f"harga satuan tidak sesuai (PO: {_fmt_idr(line['unit_price_po'])}, "
             f"Invoice: {_fmt_idr(line['unit_price_inv'])}, "
-            f"selisih: {_fmt_idr(line['variance_idr'])})"
+            f"selisih nilai: {_fmt_idr(line['variance_idr'])})"
         )
     if flag == "UOM_MISMATCH":
         return (
             f"satuan berbeda (PO: {line['uom_po']}, GRN: {line['uom_grn']}, "
             f"Invoice: {line['uom_inv']})"
         )
-    if flag == "ITEM_MISMATCH":
+    if flag == "ITEM_NAME_MISMATCH":
         return (
             f"deskripsi item berbeda (PO: {line['item_po']}, GRN: {line['item_grn']}, "
             f"Invoice: {line['item_inv']})"
         )
-    if flag == "MISSING_IN_GRN":
-        return "baris tidak ditemukan pada GRN"
-    if flag == "MISSING_IN_INVOICE":
-        return "baris tidak ditemukan pada invoice"
-    if flag == "MISSING_IN_PO":
-        return "baris tidak terdapat pada PO"
+    if flag == "MISSING_LINE":
+        return "baris tidak ditemukan pada salah satu dokumen"
     return flag.lower().replace("_", " ")
 
 

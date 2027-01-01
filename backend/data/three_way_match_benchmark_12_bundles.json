@@ -1,0 +1,327 @@
+[
+  {
+    "id": "BND-01",
+    "vendor_id": "VND-001",
+    "vendor_name": "PT Sinar Abadi Sejahtera",
+    "po_number": "PO-2026-0101",
+    "grn_number": "GRN-2026-0101",
+    "invoice_number": "INV/2026/0101",
+    "po": {
+      "doc_number": "PO-2026-0101",
+      "items": [
+        { "line_no": 1, "item": "Keramik Lantai 40x40 Putih", "qty": 200, "uom": "BOX", "unit_price": 52000 },
+        { "line_no": 2, "item": "Keramik Lantai 40x40 Abu", "qty": 150, "uom": "BOX", "unit_price": 52000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-0101",
+      "items": [
+        { "line_no": 1, "item": "Keramik Lantai 40x40 Putih", "qty": 200, "uom": "BOX" },
+        { "line_no": 2, "item": "Keramik Lantai 40x40 Abu", "qty": 150, "uom": "BOX" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0101",
+      "items": [
+        { "line_no": 1, "item": "Keramik Lantai 40x40 Putih", "qty": 200, "uom": "BOX", "unit_price": 52000 },
+        { "line_no": 2, "item": "Keramik Lantai 40x40 Abu", "qty": 150, "uom": "BOX", "unit_price": 52000 }
+      ]
+    }
+  },
+  {
+    "id": "BND-02",
+    "vendor_id": "VND-002",
+    "vendor_name": "CV Maju Jaya Elektrindo",
+    "po_number": "PO-2026-0202",
+    "grn_number": "GRN-2026-0202",
+    "invoice_number": "INV/2026/0202",
+    "po": {
+      "doc_number": "PO-2026-0202",
+      "items": [
+        { "line_no": 1, "item": "Lampu LED 18W", "qty": 300, "uom": "PCS", "unit_price": 45000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-0202",
+      "items": [
+        { "line_no": 1, "item": "Lampu LED 18W", "qty": 300, "uom": "PCS" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0202",
+      "items": [
+        { "line_no": 1, "item": "Lampu LED 18W", "qty": 300, "uom": "PCS", "unit_price": 47000 }
+      ]
+    }
+  },
+  {
+    "id": "BND-03",
+    "vendor_id": "VND-003",
+    "vendor_name": "PT Baja Ringan Nusantara",
+    "po_number": "PO-2026-0303",
+    "grn_number": "GRN-2026-0303",
+    "invoice_number": "INV/2026/0303",
+    "po": {
+      "doc_number": "PO-2026-0303",
+      "items": [
+        { "line_no": 1, "item": "Besi Hollow 4x4 Galvanis", "qty": 500, "uom": "BATANG", "unit_price": 28000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-0303",
+      "items": [
+        { "line_no": 1, "item": "Besi Hollow 4x4 Galvanis", "qty": 480, "uom": "BATANG" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0303",
+      "items": [
+        { "line_no": 1, "item": "Besi Hollow 4x4 Galvanis", "qty": 500, "uom": "BATANG", "unit_price": 28000 }
+      ]
+    }
+  },
+  {
+    "id": "BND-04",
+    "vendor_id": "VND-004",
+    "vendor_name": "UD Sumber Makmur",
+    "po_number": "PO-2026-0404",
+    "grn_number": "GRN-2026-0404",
+    "invoice_number": "INV/2026/0404",
+    "po": {
+      "doc_number": "PO-2026-0404",
+      "items": [
+        { "line_no": 1, "item": "Cat Tembok 25kg Interior", "qty": 100, "uom": "BOX", "unit_price": 185000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-0404",
+      "items": [
+        { "line_no": 1, "item": "Cat Tembok 25kg Interior", "qty": 100, "uom": "pcs" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0404",
+      "items": [
+        { "line_no": 1, "item": "Cat Tembok 25kg Interior", "qty": 100, "uom": "BOX", "unit_price": 185000 }
+      ]
+    }
+  },
+  {
+    "id": "BND-05",
+    "vendor_id": "VND-005",
+    "vendor_name": "PT Kabel Indonesia",
+    "po_number": "PO-2026-0505",
+    "grn_number": "GRN-2026-0505",
+    "invoice_number": "INV/2026/0505",
+    "po": {
+      "doc_number": "PO-2026-0505",
+      "items": [
+        { "line_no": 1, "item": "Kabel NYM 3x2.5mm 50m", "qty": 40, "uom": "ROLL", "unit_price": 95000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-0505",
+      "items": [
+        { "line_no": 1, "item": "Kabel Putih 3x2.5mm 50m", "qty": 40, "uom": "ROLL" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0505",
+      "items": [
+        { "line_no": 1, "item": "Kabel Putih 3x2.5mm 50m", "qty": 40, "uom": "ROLL", "unit_price": 95000 }
+      ]
+    }
+  },
+  {
+    "id": "BND-06",
+    "vendor_id": "VND-006",
+    "vendor_name": "CV Tirta Segar",
+    "po_number": "PO-2026-0606",
+    "grn_number": "GRN-2026-0606",
+    "invoice_number": "INV/2026/0606",
+    "po": {
+      "doc_number": "PO-2026-0606",
+      "items": [
+        { "line_no": 1, "item": "Genteng Metal Pasir 5m", "qty": 300, "uom": "LEMBAR", "unit_price": 62000 },
+        { "line_no": 2, "item": "Sekrup Baja 1 inch", "qty": 500, "uom": "PACK", "unit_price": 12000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-0606",
+      "items": [
+        { "line_no": 1, "item": "Genteng Metal Pasir 5m", "qty": 300, "uom": "LEMBAR" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0606",
+      "items": [
+        { "line_no": 1, "item": "Genteng Metal Pasir 5m", "qty": 300, "uom": "LEMBAR", "unit_price": 62000 },
+        { "line_no": 2, "item": "Sekrup Baja 1 inch", "qty": 500, "uom": "PACK", "unit_price": 12000 }
+      ]
+    }
+  },
+  {
+    "id": "BND-07",
+    "vendor_id": "VND-007",
+    "vendor_name": "PT Atap Baja Utama",
+    "po_number": "PO-2026-0707",
+    "grn_number": "GRN-2026-0707",
+    "invoice_number": "INV/2026/0345",
+    "historical_paid": true,
+    "po": {
+      "doc_number": "PO-2026-0707",
+      "items": [
+        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR", "unit_price": 78000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-0707",
+      "items": [
+        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0345",
+      "items": [
+        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR", "unit_price": 78000 }
+      ]
+    }
+  },
+  {
+    "id": "BND-08",
+    "vendor_id": "VND-007",
+    "vendor_name": "PT Atap Baja Utama",
+    "po_number": "PO-2026-0808",
+    "grn_number": "GRN-2026-0808",
+    "invoice_number": "INV/2026/0345",
+    "po": {
+      "doc_number": "PO-2026-0808",
+      "items": [
+        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR", "unit_price": 78000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-0808",
+      "items": [
+        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0345",
+      "items": [
+        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR", "unit_price": 78000 }
+      ]
+    }
+  },
+  {
+    "id": "BND-09",
+    "vendor_id": "VND-014",
+    "vendor_name": "CV Keramik Indah",
+    "po_number": "PO-2026-0912",
+    "grn_number": "GRN-2026-0588",
+    "invoice_number": "INV/2026/0721",
+    "po": {
+      "doc_number": "PO-2026-0912",
+      "items": [
+        { "line_no": 1, "item": "Granito 60x60 Ice", "qty": 120, "uom": "DUS", "unit_price": 85000 },
+        { "line_no": 2, "item": "Homogeneous Tile 40x40 Grey", "qty": 80, "uom": "BOX", "unit_price": 42500 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-0588",
+      "items": [
+        { "line_no": 1, "item": "Granito 60x60 Ice", "qty": 118, "uom": "DUS" },
+        { "line_no": 2, "item": "Homogeneous Tile 40x40 Grey", "qty": 80, "uom": "BOX" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0721",
+      "items": [
+        { "line_no": 1, "item": "Granito 60x60 Ice", "qty": 120, "uom": "DUS", "unit_price": 85000 },
+        { "line_no": 2, "item": "Homogeneous Tile 40x40 Grey", "qty": 80, "uom": "BOX", "unit_price": 44500 }
+      ]
+    }
+  },
+  {
+    "id": "BND-10",
+    "vendor_id": "VND-010",
+    "vendor_name": "PT Kimia Andalan",
+    "po_number": "PO-2026-1010",
+    "grn_number": "GRN-2026-1010",
+    "invoice_number": "INV/2026/1010",
+    "po": {
+      "doc_number": "PO-2026-1010",
+      "items": [
+        { "line_no": 1, "item": "Tiner Industrial 5L", "qty": 60, "uom": "DRUM", "unit_price": 320000 },
+        { "line_no": 2, "item": "Kuas Roll 4 inch", "qty": 200, "uom": "PCS", "unit_price": 15000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-1010",
+      "items": [
+        { "line_no": 1, "item": "Tiner Industrial 5L", "qty": 55, "uom": "DRUM" },
+        { "line_no": 2, "item": "Kuas Roll 4 inch", "qty": 200, "uom": "PCS" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/1010",
+      "items": [
+        { "line_no": 1, "item": "Tiner Industrial 5L", "qty": 60, "uom": "DRUM", "unit_price": 320000 },
+        { "line_no": 2, "item": "Kuas Roll 4 inch", "qty": 200, "uom": "PCS", "unit_price": 17000 }
+      ]
+    }
+  },
+  {
+    "id": "BND-11",
+    "vendor_id": "VND-011",
+    "vendor_name": "CV Teknik Mandiri",
+    "po_number": "PO-2026-1111",
+    "grn_number": "GRN-2026-1111",
+    "invoice_number": "INV/2026/0910",
+    "po": {
+      "doc_number": "PO-2026-1111",
+      "items": [
+        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT", "unit_price": 1250000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2026-1111",
+      "items": [
+        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0910",
+      "items": [
+        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT", "unit_price": 1250000 }
+      ]
+    }
+  },
+  {
+    "id": "BND-12",
+    "vendor_id": "VND-011",
+    "vendor_name": "CV Teknik Mandiri",
+    "po_number": "PO-2026-1111",
+    "grn_number": "GRN-2025-1212",
+    "invoice_number": "INV/2026/0919",
+    "historical_paid": true,
+    "po": {
+      "doc_number": "PO-2026-1111",
+      "items": [
+        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT", "unit_price": 1250000 }
+      ]
+    },
+    "grn": {
+      "doc_number": "GRN-2025-1212",
+      "items": [
+        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT" }
+      ]
+    },
+    "invoice": {
+      "doc_number": "INV/2026/0919",
+      "items": [
+        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT", "unit_price": 1250000 }
+      ]
+    }
+  }
+]

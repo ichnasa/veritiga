@@ -58,7 +58,7 @@ cp .env.example .env          # then set DATABASE_URL
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-The schema is applied automatically at startup (`schema.sql` is idempotent). Interactive API docs: <http://localhost:8000/docs>.
+The schema is applied automatically at startup (`schema.sql` is idempotent), then the 12 benchmark bundles (`BND-01`..`BND-12`) are auto-seeded from `backend/data/three_way_match_benchmark_12_bundles.json` — idempotently, so restarts never duplicate rows. Interactive API docs: <http://localhost:8000/docs>.
 
 ### 2. Frontend
 
@@ -82,13 +82,14 @@ You will be prompted for the three `OPENCODE_*` values during setup.
 
 ## Usage Example
 
-Create a bundle from the three documents, run the matching, review, and decide (sample benchmark data ships with the AI-1 milestone; until then use file upload mode):
+The 12 benchmark bundles are seeded at startup. Load a sample (or upload your own documents), run the matching, review, and decide:
 
 ```bash
-# 1. Create a bundle (sample mode — or upload po.json/grn.json/invoice.json files)
-curl -X POST http://localhost:8000/api/bundles -F sample_bundle_id=BND-09
+# 1. Load a sample bundle (resets it to UPLOADED) — or upload three files
+curl -X POST http://localhost:8000/api/bundles \
+  -H "Content-Type: application/json" -d '{"sample_bundle_id": "BND-09"}'
 # or: curl -X POST http://localhost:8000/api/bundles \
-#        -F po_file=@po.json -F grn_file=@grn.json -F invoice_file=@invoice.json
+#        -F po_file=@po.pdf -F grn_file=@grn.pdf -F invoice_file=@invoice.pdf
 
 # 2. Run extraction + deterministic matching + agent dispute draft
 curl -X POST http://localhost:8000/api/bundles/BND-09/run

@@ -1,136 +1,224 @@
-"""Deterministic 3-way matching rules (stub for AI-1).
+"""Deterministic 3-way matching engine (AI-1: D-04).
 
-Matches lines across the three extracted documents by line number, applies
-tolerances, and computes bundle totals. AI-1 extends this with LLM-extracted
-documents and richer normalization; these pure functions stay.
+Pure Python — no LLM, no I/O. Every rule the spec defines executes here in
+exact order:
 
-Rules
------
-- Quantity: a line fails when ``|qty - qty_po| / qty_po * 100`` exceeds
-  ``qty_tolerance_pct`` for the GRN quantity or the invoice quantity.
-- Price: a line fails when ``|unit_price_inv - unit_price_po| /
-  unit_price_po * 100`` exceeds ``price_tolerance_pct``.
-- ``variance_idr`` per line = ``(unit_price_inv - unit_price_po) * qty_inv``.
-- ``payable_amount_idr`` = sum over lines of ``min(qty_inv, qty_grn) *
-  unit_price_po`` (pay for what was received and invoiced, at the agreed
-  PO price).
-- ``financial_variance_idr`` = ``invoice_total_idr - po_total_idr``.
-- Flag priority: ``MISSING_*`` > ``ITEM_MISMATCH`` > ``QTY_MISMATCH`` >
-  ``UOM_MISMATCH`` > ``PRICE_MISMATCH`` > ``MATCH``.
+1. Exact duplicate invoice vs paid history → ``BLOCKED_DUPLICATE``.
+2. Potential near-duplicate (same PO number, different invoice) → agentic.
+3. Invoice arithmetic validation (sum of lines vs printed total).
+4. Line-by-line PO / GRN / INVOICE comparison with tolerances.
+
+Output contract (``run_deterministic_check``) is consumed directly by
+``main.py`` and ``services/agent.py``.
 """
 
-FLAG_MATCH = "MATCH"
-FLAG_PRICE_MISMATCH = "PRICE_MISMATCH"
-FLAG_QTY_MISMATCH = "QTY_MISMATCH"
+import os
+
+DEFAULT_PRICE_TOLERANCE_PCT = float(os.environ.get("DEFAULT_PRICE_TOLERANCE_PCT", "1.0"))
+DEFAULT_QTY_TOLERANCE_PCT = float(os.environ.get("DEFAULT_QTY_TOLERANCE_PCT", "0.0"))
+
+FLAG_CLEAN = "CLEAN"
 FLAG_UOM_MISMATCH = "UOM_MISMATCH"
-FLAG_ITEM_MISMATCH = "ITEM_MISMATCH"
-FLAG_MISSING_IN_PO = "MISSING_IN_PO"
-FLAG_MISSING_IN_GRN = "MISSING_IN_GRN"
-FLAG_MISSING_IN_INVOICE = "MISSING_IN_INVOICE"
+FLAG_ITEM_NAME_MISMATCH = "ITEM_NAME_MISMATCH"
+FLAG_PRICE_VARIANCE = "PRICE_VARIANCE"
+FLAG_QTY_VARIANCE = "QTY_VARIANCE"
+FLAG_MISSING_LINE = "MISSING_LINE"
 
-_PRIORITY = (
-    FLAG_MISSING_IN_PO,
-    FLAG_MISSING_IN_GRN,
-    FLAG_MISSING_IN_INVOICE,
-    FLAG_ITEM_MISMATCH,
-    FLAG_QTY_MISMATCH,
-    FLAG_UOM_MISMATCH,
-    FLAG_PRICE_MISMATCH,
-)
+ANOMALY_DUPLICATE_INVOICE = "DUPLICATE_INVOICE"
+ANOMALY_NEAR_DUPLICATE = "POTENTIAL_NEAR_DUPLICATE"
+ANOMALY_ARITHMETIC_ERROR = "ARITHMETIC_ERROR"
+ANOMALY_MISSING_LINE = "MISSING_LINE"
+
+STATUS_WAITING_HITL = "WAITING_HITL"
+STATUS_BLOCKED_DUPLICATE = "BLOCKED_DUPLICATE"
 
 
-def _within_tolerance(reference, value, tolerance_pct: float) -> bool:
-    if reference is None or value is None or reference == 0:
-        return True
-    return abs(value - reference) / abs(reference) * 100.0 <= tolerance_pct
+def _norm(value: object) -> object:
+    """Normalize a comparison string: trim + lowercase."""
+    return value.strip().lower() if isinstance(value, str) else value
 
 
-def compare_bundle(po: dict, grn: dict, inv: dict, *, price_tolerance_pct: float = 1.0,
-                   qty_tolerance_pct: float = 0.0) -> dict:
-    """Compare the three extracted documents line by line.
+def _pct_delta(new: float, base: float) -> float:
+    """Signed percentage delta of ``new`` over ``base``."""
+    return ((new - base) / base) * 100 if base else 0.0
 
-    Returns ``{"lines", "totals", "flagged_lines", "tolerances"}``.
-    """
-    po_lines = {line["line_no"]: line for line in po["items"]}
-    grn_lines = {line["line_no"]: line for line in grn["items"]}
-    inv_lines = {line["line_no"]: line for line in inv["items"]}
 
-    lines = []
-    totals = {"po_total_idr": 0, "invoice_total_idr": 0, "financial_variance_idr": 0,
-              "payable_amount_idr": 0}
+def _line(doc: dict, line_no: int) -> dict | None:
+    for item in doc.get("items", []):
+        if item.get("line_no") == line_no:
+            return item
+    return None
 
-    for line_no in sorted(set(po_lines) | set(grn_lines) | set(inv_lines)):
-        p = po_lines.get(line_no)
-        g = grn_lines.get(line_no)
-        i = inv_lines.get(line_no)
 
-        qty_po = p["qty"] if p else None
-        qty_grn = g["qty"] if g else None
-        qty_inv = i["qty"] if i else None
-        price_po = p["unit_price"] if p else None
-        price_inv = i["unit_price"] if i else None
+def _compare_line(
+    line_no: int, po: dict, grn: dict, inv: dict, *, price_tol: float, qty_tol: float
+) -> dict:
+    """Compare one paired line. Returns the line_comparisons row."""
+    comparison = {
+        "line_no": line_no,
+        "item_po": po.get("item_name"),
+        "item_grn": grn.get("item_name"),
+        "item_inv": inv.get("item_name"),
+        "qty_po": po.get("qty"),
+        "qty_grn": grn.get("qty"),
+        "qty_inv": inv.get("qty"),
+        "uom_po": po.get("uom"),
+        "uom_grn": grn.get("uom"),
+        "uom_inv": inv.get("uom"),
+        "unit_price_po": po.get("unit_price_idr"),
+        "unit_price_inv": inv.get("unit_price_idr"),
+        "variance_idr": 0,
+        "flag_type": FLAG_CLEAN,
+        "agent_normalization_note": None,
+    }
 
-        variance_idr = 0
-        if None not in (price_po, price_inv, qty_inv):
-            variance_idr = int(round((price_inv - price_po) * qty_inv))
+    uom_po, uom_grn, uom_inv = (
+        _norm(comparison["uom_po"]),
+        _norm(comparison["uom_grn"]),
+        _norm(comparison["uom_inv"]),
+    )
+    if uom_po != uom_grn or uom_po != uom_inv:
+        # Different units: never subtract quantities across them.
+        comparison["flag_type"] = FLAG_UOM_MISMATCH
+        return comparison
 
-        if p is not None and None not in (qty_po, price_po):
-            totals["po_total_idr"] += int(round(qty_po * price_po))
-        if i is not None and None not in (qty_inv, price_inv):
-            totals["invoice_total_idr"] += int(round(qty_inv * price_inv))
-        if None not in (qty_grn, qty_inv, price_po):
-            totals["payable_amount_idr"] += int(round(min(qty_inv, qty_grn) * price_po))
+    names = (
+        _norm(comparison["item_po"]),
+        _norm(comparison["item_grn"]),
+        _norm(comparison["item_inv"]),
+    )
+    if len(set(names)) > 1:
+        comparison["flag_type"] = FLAG_ITEM_NAME_MISMATCH
+        return comparison
 
-        flags = []
-        if p is None:
-            flags.append(FLAG_MISSING_IN_PO)
-        if g is None:
-            flags.append(FLAG_MISSING_IN_GRN)
-        if i is None:
-            flags.append(FLAG_MISSING_IN_INVOICE)
-
-        names = {d["item"].strip().casefold() for d in (p, g, i) if d and d["item"]}
-        if len(names) > 1:
-            flags.append(FLAG_ITEM_MISMATCH)
-
-        if not _within_tolerance(qty_po, qty_grn, qty_tolerance_pct) or not _within_tolerance(
-            qty_po, qty_inv, qty_tolerance_pct
-        ):
-            flags.append(FLAG_QTY_MISMATCH)
-
-        uoms = {d["uom"].strip().casefold() for d in (p, g, i) if d and d["uom"]}
-        if len(uoms) > 1:
-            flags.append(FLAG_UOM_MISMATCH)
-
-        if not _within_tolerance(price_po, price_inv, price_tolerance_pct):
-            flags.append(FLAG_PRICE_MISMATCH)
-
-        lines.append(
-            {
-                "line_no": line_no,
-                "item_po": p["item"] if p else None,
-                "item_grn": g["item"] if g else None,
-                "item_inv": i["item"] if i else None,
-                "qty_po": qty_po,
-                "qty_grn": qty_grn,
-                "qty_inv": qty_inv,
-                "uom_po": p["uom"] if p else None,
-                "uom_grn": g["uom"] if g else None,
-                "uom_inv": i["uom"] if i else None,
-                "unit_price_po": price_po,
-                "unit_price_inv": price_inv,
-                "variance_idr": variance_idr,
-                "flag_type": next((f for f in _PRIORITY if f in flags), FLAG_MATCH),
-            }
+    unit_price_po = comparison["unit_price_po"] or 0
+    unit_price_inv = comparison["unit_price_inv"] or 0
+    price_delta_pct = _pct_delta(unit_price_inv, unit_price_po) if unit_price_po > 0 else 0.0
+    if unit_price_po > 0 and price_delta_pct > price_tol:
+        comparison["flag_type"] = FLAG_PRICE_VARIANCE
+        comparison["variance_idr"] = round(
+            (unit_price_inv - unit_price_po) * comparison["qty_inv"]
         )
+        return comparison
 
-    totals["financial_variance_idr"] = totals["invoice_total_idr"] - totals["po_total_idr"]
+    qty_grn, qty_inv = comparison["qty_grn"] or 0, comparison["qty_inv"] or 0
+    qty_delta_pct = _pct_delta(qty_inv, qty_grn) if qty_grn > 0 else 0.0
+    if qty_inv > qty_grn and qty_delta_pct > qty_tol:
+        comparison["flag_type"] = FLAG_QTY_VARIANCE
+        comparison["variance_idr"] = round((qty_inv - qty_grn) * unit_price_po)
+        return comparison
+
+    return comparison
+
+
+def run_deterministic_check(
+    po_doc: dict,
+    grn_doc: dict,
+    invoice_doc: dict,
+    paid_history: list[dict],
+    *,
+    price_tolerance_pct: float | None = None,
+    qty_tolerance_pct: float | None = None,
+) -> dict:
+    """Run checks 1-4 in order and return the matching result contract."""
+    price_tol = DEFAULT_PRICE_TOLERANCE_PCT if price_tolerance_pct is None else price_tolerance_pct
+    qty_tol = DEFAULT_QTY_TOLERANCE_PCT if qty_tolerance_pct is None else qty_tolerance_pct
+
+    anomalies: list[str] = []
+    requires_agentic_reasoning = False
+    recommended_status = STATUS_WAITING_HITL
+
+    invoice_number = _norm(invoice_doc.get("doc_number"))
+    po_number = _norm(po_doc.get("doc_number"))
+
+    # -- Check 1: exact duplicate invoice in paid history ------------------ #
+    paid_invoice_numbers = {
+        _norm(entry.get("invoice_number"))
+        for entry in paid_history
+        if entry.get("invoice_number")
+    }
+    exact_duplicate = bool(invoice_number) and invoice_number in paid_invoice_numbers
+    if exact_duplicate:
+        recommended_status = STATUS_BLOCKED_DUPLICATE
+        requires_agentic_reasoning = False
+        anomalies.append(ANOMALY_DUPLICATE_INVOICE)
+    else:
+        # -- Check 2: potential near-duplicate (same PO, different invoice) - #
+        for entry in paid_history:
+            if (
+                po_number
+                and _norm(entry.get("po_number")) == po_number
+                and _norm(entry.get("invoice_number")) != invoice_number
+            ):
+                requires_agentic_reasoning = True
+                anomalies.append(ANOMALY_NEAR_DUPLICATE)
+                break
+
+    # -- Check 3: invoice arithmetic validation ---------------------------- #
+    calculated_total = sum(
+        round(item["qty"] * item["unit_price_idr"]) for item in invoice_doc.get("items", [])
+    )
+    arithmetic_error_idr = calculated_total - (invoice_doc.get("total_idr") or 0)
+    if abs(arithmetic_error_idr) > 1:
+        anomalies.append(ANOMALY_ARITHMETIC_ERROR)
+
+    # -- Check 4: line-by-line 3-way match --------------------------------- #
+    line_nos = sorted(
+        {item.get("line_no") for doc in (po_doc, grn_doc, invoice_doc) for item in doc.get("items", [])}
+    )
+    line_comparisons = []
+    for line_no in line_nos:
+        po, grn, inv = (
+            _line(po_doc, line_no),
+            _line(grn_doc, line_no),
+            _line(invoice_doc, line_no),
+        )
+        if po is None or grn is None or inv is None:
+            # Line absent from one of the three documents.
+            comparison = {
+                "line_no": line_no,
+                "item_po": po.get("item_name") if po else None,
+                "item_grn": grn.get("item_name") if grn else None,
+                "item_inv": inv.get("item_name") if inv else None,
+                "qty_po": po.get("qty") if po else None,
+                "qty_grn": grn.get("qty") if grn else None,
+                "qty_inv": inv.get("qty") if inv else None,
+                "uom_po": po.get("uom") if po else None,
+                "uom_grn": grn.get("uom") if grn else None,
+                "uom_inv": inv.get("uom") if inv else None,
+                "unit_price_po": po.get("unit_price_idr") if po else None,
+                "unit_price_inv": inv.get("unit_price_idr") if inv else None,
+                "variance_idr": 0,
+                "flag_type": FLAG_MISSING_LINE,
+                "agent_normalization_note": None,
+            }
+            requires_agentic_reasoning = True
+            anomalies.append(ANOMALY_MISSING_LINE)
+            line_comparisons.append(comparison)
+            continue
+
+        comparison = _compare_line(
+            line_no, po, grn, inv, price_tol=price_tol, qty_tol=qty_tol
+        )
+        if comparison["flag_type"] != FLAG_CLEAN:
+            requires_agentic_reasoning = True
+        line_comparisons.append(comparison)
+
+    # -- Bundle totals ------------------------------------------------------ #
+    po_total_idr = po_doc.get("total_idr") or 0
+    invoice_total_idr = invoice_doc.get("total_idr") or 0
+    financial_variance_idr = arithmetic_error_idr + sum(
+        line["variance_idr"] for line in line_comparisons
+    )
+    payable_amount_idr = max(0, invoice_total_idr - financial_variance_idr)
+
     return {
-        "lines": lines,
-        "totals": totals,
-        "flagged_lines": [line["line_no"] for line in lines if line["flag_type"] != FLAG_MATCH],
-        "tolerances": {
-            "price_tolerance_pct": price_tolerance_pct,
-            "qty_tolerance_pct": qty_tolerance_pct,
-        },
+        "po_total_idr": po_total_idr,
+        "invoice_total_idr": invoice_total_idr,
+        "financial_variance_idr": financial_variance_idr,
+        "payable_amount_idr": payable_amount_idr,
+        "recommended_status": recommended_status,
+        "requires_agentic_reasoning": requires_agentic_reasoning,
+        "anomalies": anomalies,
+        "line_comparisons": line_comparisons,
     }
