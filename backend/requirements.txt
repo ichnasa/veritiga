@@ -4,4 +4,4 @@ pydantic
 python-multipart
 python-dotenv
 psycopg[binary]
-httpx
+langfuse>=5.4,<6.0

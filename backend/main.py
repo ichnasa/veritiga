@@ -17,6 +17,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal
 
+from langfuse import get_client, observe, propagate_attributes
+
 import psycopg
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -170,6 +172,12 @@ async def lifespan(_: FastAPI):
     init_db()
     seed_benchmark_bundles()
     yield
+    try:
+        # Flush pending Langfuse telemetry before exit; observability must
+        # never break shutdown.
+        get_client().flush()
+    except Exception:
+        pass
 
 
 app = FastAPI(
@@ -365,6 +373,46 @@ async def _create_from_uploads(request: Request, db: Connection) -> BundleCreate
     return BundleCreateResponse(**row, docs_stored=len(DOC_TYPES))
 
 
+@observe(name="veritiga-3way-match")
+def run_verification_pipeline(
+    docs: dict, paid_history: list[dict], bundle_id: str
+) -> dict:
+    """Deterministic check, then agentic escalation when the engine asks.
+
+    Langfuse telemetry only: the trace is tagged by execution path
+    (``path:deterministic`` vs ``path:agentic``). PostgreSQL writes stay in
+    the endpoint, unchanged.
+    """
+    result = deterministic.run_deterministic_check(
+        docs["PO"], docs["GRN"], docs["INVOICE"], paid_history
+    )
+    if result["requires_agentic_reasoning"]:
+        with propagate_attributes(
+            session_id=bundle_id, tags=["path:agentic", "veritiga"]
+        ):
+            agent_result = agent.run_agentic_investigation(
+                docs["PO"], docs["GRN"], docs["INVOICE"], result, paid_history
+            )
+        return {
+            "line_rows": agent_result["line_comparisons"],
+            "final_status": agent_result["recommended_status"],
+            "dispute_draft": agent_result["dispute_draft"],
+            "trace_rows": agent_result["agent_traces"],
+            "totals": agent_result,
+        }
+    with propagate_attributes(
+        session_id=bundle_id, tags=["path:deterministic", "veritiga"]
+    ):
+        pass
+    return {
+        "line_rows": result["line_comparisons"],
+        "final_status": result["recommended_status"],
+        "dispute_draft": None,
+        "trace_rows": [],
+        "totals": result,
+    }
+
+
 @app.post("/api/bundles/{bundle_id}/run", response_model=RunResponse)
 def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
     """Run the pipeline: extract → deterministic check → agent → persist.
@@ -429,20 +477,12 @@ def run_bundle(bundle_id: str, db: Connection = Depends(get_db)):
         if not doc.get("vendor_name"):
             doc["vendor_name"] = bundle["vendor_name"]
 
-    if result["requires_agentic_reasoning"]:
-        agent_result = agent.run_agentic_investigation(
-            docs["PO"], docs["GRN"], docs["INVOICE"], result, paid_history
-        )
-        line_rows = agent_result["line_comparisons"]
-        final_status = agent_result["recommended_status"]
-        dispute_draft = agent_result["dispute_draft"]
-        trace_rows = agent_result["agent_traces"]
-    else:
-        line_rows = result["line_comparisons"]
-        final_status = result["recommended_status"]
-        dispute_draft = None
-        trace_rows = []
-    totals = agent_result if result["requires_agentic_reasoning"] else result
+    pipeline = run_verification_pipeline(docs, paid_history, bundle_id)
+    line_rows = pipeline["line_rows"]
+    final_status = pipeline["final_status"]
+    dispute_draft = pipeline["dispute_draft"]
+    trace_rows = pipeline["trace_rows"]
+    totals = pipeline["totals"]
 
     db.execute("DELETE FROM line_comparisons WHERE bundle_id = %s", (bundle_id,))
     db.execute("DELETE FROM agent_traces WHERE bundle_id = %s", (bundle_id,))

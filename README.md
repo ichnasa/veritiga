@@ -42,6 +42,9 @@ Copy `backend/.env.example` to `backend/.env` and fill in:
 | `ALLOWED_ORIGINS` | `*` | Comma-separated allowed CORS origins. |
 | `DEFAULT_PRICE_TOLERANCE_PCT` | `1.0` | Allowed unit-price deviation (%) before flagging a line. |
 | `DEFAULT_QTY_TOLERANCE_PCT` | `0.0` | Allowed quantity deviation (%) before flagging a line. |
+| `LANGFUSE_PUBLIC_KEY` | `pk-lf-...` | Optional. Langfuse project key for LLM observability. Tracing is silently skipped when unset. |
+| `LANGFUSE_SECRET_KEY` | `sk-lf-...` | Optional. Langfuse secret key. |
+| `LANGFUSE_HOST` | `https://cloud.langfuse.com` | Optional. Langfuse Cloud region or self-host URL (OTLP ingestion). |
 
 The frontend reads `VITE_API_URL`; on Render it is injected automatically by the Blueprint. Locally it defaults to `http://localhost:8000`.
 

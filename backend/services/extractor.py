@@ -22,7 +22,8 @@ import os
 import re
 from typing import Any
 
-import httpx
+from langfuse import observe
+from langfuse.openai import OpenAI
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 logger = logging.getLogger(__name__)
@@ -190,25 +191,16 @@ def _parse_model_json(text: str) -> dict:
     return json.loads(candidate[start : end + 1])
 
 
-def _chat_url() -> str:
-    base = os.environ.get("OPENCODE_BASE_URL", "").rstrip("/")
-    if not base:
-        raise ExtractionError(
-            "OPENCODE_BASE_URL is not configured — raw document extraction "
-            "requires the OpenCode API."
-        )
-    return f"{base}/chat/completions"
-
-
 def _extract_with_opencode(
     doc_type: str, raw: bytes, filename: str | None, content_type: str | None
 ) -> dict:
     api_key = os.environ.get("OPENCODE_API_KEY", "")
+    base_url = os.environ.get("OPENCODE_BASE_URL", "")
     model = os.environ.get("OPENCODE_MODEL", "")
-    if not api_key or not model:
+    if not api_key or not base_url or not model:
         raise ExtractionError(
-            "OPENCODE_API_KEY / OPENCODE_MODEL are not configured — raw "
-            "document extraction requires the OpenCode API."
+            "OPENCODE_API_KEY / OPENCODE_BASE_URL / OPENCODE_MODEL are not "
+            "configured — raw document extraction requires the OpenCode API."
         )
 
     user_content = [
@@ -228,41 +220,40 @@ def _extract_with_opencode(
         "temperature": 0,
     }
 
+    # langfuse-wrapped client: LLM calls are traced as generation spans
+    # without changing the wire format of the request.
+    client = OpenAI(
+        api_key=api_key, base_url=base_url, timeout=120, max_retries=0
+    )
     last_error: Exception | None = None
-    with httpx.Client(timeout=120) as client:
-        for attempt in (1, 2):
-            if last_error is not None:
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Your previous reply failed validation: {last_error}. "
-                            "Return ONLY the corrected JSON object."
-                        ),
-                    }
-                )
-            try:
-                response = client.post(
-                    _chat_url(),
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    json=request_body,
-                )
-                response.raise_for_status()
-                reply = response.json()["choices"][0]["message"]["content"]
-            except (httpx.HTTPError, KeyError, TypeError, json.JSONDecodeError) as exc:
-                raise ExtractionError(f"OpenCode API request failed: {exc}") from exc
+    for attempt in (1, 2):
+        if last_error is not None:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"Your previous reply failed validation: {last_error}. "
+                        "Return ONLY the corrected JSON object."
+                    ),
+                }
+            )
+        try:
+            response = client.chat.completions.create(**request_body)
+            reply = response.choices[0].message.content
+        except Exception as exc:
+            raise ExtractionError(f"OpenCode API request failed: {exc}") from exc
 
-            try:
-                candidate = _parse_model_json(reply)
-                candidate["doc_type"] = doc_type
-                candidate = _normalize_payload(doc_type, candidate)
-                return _validate(doc_type, candidate)
-            except (ExtractionError, ValidationError, json.JSONDecodeError) as exc:
-                last_error = exc
-                logger.warning(
-                    "OpenCode extraction attempt %d for %s failed: %s",
-                    attempt, doc_type, exc,
-                )
+        try:
+            candidate = _parse_model_json(reply)
+            candidate["doc_type"] = doc_type
+            candidate = _normalize_payload(doc_type, candidate)
+            return _validate(doc_type, candidate)
+        except (ExtractionError, ValidationError, json.JSONDecodeError) as exc:
+            last_error = exc
+            logger.warning(
+                "OpenCode extraction attempt %d for %s failed: %s",
+                attempt, doc_type, exc,
+            )
 
     raise ExtractionError(
         f"OpenCode extraction for {doc_type} failed validation twice: {last_error}"
@@ -273,6 +264,7 @@ def _extract_with_opencode(
 # Public API
 # --------------------------------------------------------------------------- #
 
+@observe(name="extract-document")
 def extract_document(
     doc_type: str,
     content: bytes | dict,

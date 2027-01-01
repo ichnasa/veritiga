@@ -24,7 +24,8 @@ import json
 import os
 import re
 
-import httpx
+from langfuse import observe
+from langfuse.openai import OpenAI
 
 from .deterministic import ANOMALY_NEAR_DUPLICATE, FLAG_CLEAN, FLAG_UOM_MISMATCH
 
@@ -58,6 +59,7 @@ def _fmt_rp(amount) -> str:
 # --------------------------------------------------------------------------
 
 
+@observe(name="tool-normalize-uom")
 def normalize_uom(
     qty_po: float,
     uom_po: str,
@@ -111,6 +113,7 @@ def _is_revision_pair(a: str, b: str) -> bool:
     return False
 
 
+@observe(name="tool-check-paid-po-history")
 def check_paid_po_history(
     po_number: str, invoice_number: str, vendor_name: str, paid_history: list[dict]
 ) -> dict:
@@ -162,6 +165,7 @@ def check_paid_po_history(
     }
 
 
+@observe(name="tool-draft-dispute")
 def draft_dispute(
     vendor_name: str,
     po_number: str,
@@ -459,31 +463,40 @@ def _llm_investigation(po_doc, grn_doc, inv_doc, det, paid_history, key, base, m
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
     ]
+    # langfuse-wrapped client: LLM calls are traced as generation spans
+    # without changing the wire format of the request.
+    client = OpenAI(api_key=key, base_url=base, timeout=60, max_retries=0)
     runs: list[tuple] = []
     for _ in range(MAX_TOOL_ITERATIONS):
-        response = httpx.post(
-            f"{base.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json={
-                "model": model,
-                "messages": messages,
-                "tools": TOOL_SCHEMAS,
-                "tool_choice": "auto",
-                "temperature": 0,
-            },
-            timeout=60,
-        )
-        response.raise_for_status()
-        message = response.json()["choices"][0]["message"]
-        tool_calls = message.get("tool_calls") or []
+        message = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            tools=TOOL_SCHEMAS,
+            tool_choice="auto",
+            temperature=0,
+        ).choices[0].message
+        tool_calls = message.tool_calls or []
         if not tool_calls:
             break
+        # SDK tool calls are objects; normalize to dicts once for both the
+        # assistant message and the execution loop below.
+        tool_calls_payload = [
+            {
+                "id": call.id,
+                "type": "function",
+                "function": {
+                    "name": call.function.name,
+                    "arguments": call.function.arguments,
+                },
+            }
+            for call in tool_calls
+        ]
         messages.append({
             "role": "assistant",
-            "content": message.get("content") or "",
-            "tool_calls": tool_calls,
+            "content": message.content or "",
+            "tool_calls": tool_calls_payload,
         })
-        for call in tool_calls:
+        for call in tool_calls_payload:
             name = call["function"]["name"]
             raw_args = call["function"]["arguments"]
             try:
@@ -538,6 +551,7 @@ def _opencode_config() -> tuple[str | None, str | None, str | None]:
     )
 
 
+@observe(name="agentic-investigation")
 def run_agentic_investigation(
     po_doc: dict, grn_doc: dict, invoice_doc: dict,
     deterministic_result: dict, paid_history: list[dict],
