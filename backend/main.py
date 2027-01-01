@@ -122,11 +122,29 @@ class HitlDecision(BaseModel):
     decided_at: datetime
 
 
+class ExtractedItemOut(BaseModel):
+    line_no: int
+    item_name: str = ""
+    qty: float = 0.0
+    uom: str = ""
+    unit_price_idr: int = 0
+
+
+class ExtractedDocOut(BaseModel):
+    doc_number: str = ""
+    vendor_name: str = ""
+    notes: str | None = None
+    total_idr: int = 0
+    confidence_score: float = 1.0
+    items: list[ExtractedItemOut] = []
+
+
 class BundleDetail(BundleSummary):
     dispute_draft: str | None = None
     line_comparisons: list[LineComparison] = []
     agent_traces: list[AgentTrace] = []
     hitl_decision: HitlDecision | None = None
+    extracted_docs: dict[str, ExtractedDocOut | None] | None = None
 
 
 class RunResponse(BaseModel):
@@ -551,12 +569,52 @@ def get_bundle(bundle_id: str, db: Connection = Depends(get_db)):
         "decided_at FROM hitl_decisions WHERE bundle_id = %s",
         (bundle_id,),
     ).fetchone()
+    doc_rows = db.execute(
+        "SELECT doc_type, raw_json FROM extracted_docs WHERE bundle_id = %s",
+        (bundle_id,),
+    ).fetchall()
     return BundleDetail(
         **bundle,
         line_comparisons=[LineComparison(**line) for line in lines],
         agent_traces=[AgentTrace(**trace) for trace in traces],
         hitl_decision=HitlDecision(**decision) if decision else None,
+        extracted_docs=_normalized_extracted_docs(doc_rows),
     )
+
+
+def _normalized_extracted_docs(doc_rows) -> dict[str, ExtractedDocOut | None]:
+    """Structured source documents for the FE evidence modal.
+
+    Normalizes via the extractor fast path only (no LLM); raw upload
+    wrappers map to ``None``.
+    """
+    docs: dict[str, ExtractedDocOut | None] = {"PO": None, "GRN": None, "INVOICE": None}
+    for row in doc_rows:
+        doc_type, raw = row["doc_type"], row["raw_json"]
+        if not isinstance(raw, dict) or "content" in raw and "encoding" in raw:
+            continue
+        try:
+            normalized = extractor.extract_document(doc_type, raw)
+        except extractor.ExtractionError:
+            continue
+        docs[doc_type] = ExtractedDocOut(
+            doc_number=normalized["doc_number"],
+            vendor_name=normalized["vendor_name"],
+            notes=normalized.get("notes"),
+            total_idr=normalized.get("total_idr") or 0,
+            confidence_score=normalized.get("confidence_score") or 1.0,
+            items=[
+                ExtractedItemOut(
+                    line_no=item["line_no"],
+                    item_name=item.get("item_name", ""),
+                    qty=item.get("qty", 0.0),
+                    uom=item.get("uom", ""),
+                    unit_price_idr=item.get("unit_price_idr", 0),
+                )
+                for item in normalized.get("items", [])
+            ],
+        )
+    return docs
 
 
 @app.post("/api/bundles/{bundle_id}/decision", response_model=DecisionResponse)

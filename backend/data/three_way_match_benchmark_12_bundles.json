@@ -9,22 +9,56 @@
     "po": {
       "doc_number": "PO-2026-0101",
       "items": [
-        { "line_no": 1, "item": "Keramik Lantai 40x40 Putih", "qty": 200, "uom": "BOX", "unit_price": 52000 },
-        { "line_no": 2, "item": "Keramik Lantai 40x40 Abu", "qty": 150, "uom": "BOX", "unit_price": 52000 }
+        {
+          "line_no": 1,
+          "item": "Keramik Lantai 40x40 Putih",
+          "qty": 200,
+          "uom": "BOX",
+          "unit_price": 52000
+        },
+        {
+          "line_no": 2,
+          "item": "Keramik Lantai 40x40 Abu",
+          "qty": 150,
+          "uom": "BOX",
+          "unit_price": 52000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2026-0101",
       "items": [
-        { "line_no": 1, "item": "Keramik Lantai 40x40 Putih", "qty": 200, "uom": "BOX" },
-        { "line_no": 2, "item": "Keramik Lantai 40x40 Abu", "qty": 150, "uom": "BOX" }
+        {
+          "line_no": 1,
+          "item": "Keramik Lantai 40x40 Putih",
+          "qty": 200,
+          "uom": "BOX"
+        },
+        {
+          "line_no": 2,
+          "item": "Keramik Lantai 40x40 Abu",
+          "qty": 150,
+          "uom": "BOX"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0101",
       "items": [
-        { "line_no": 1, "item": "Keramik Lantai 40x40 Putih", "qty": 200, "uom": "BOX", "unit_price": 52000 },
-        { "line_no": 2, "item": "Keramik Lantai 40x40 Abu", "qty": 150, "uom": "BOX", "unit_price": 52000 }
+        {
+          "line_no": 1,
+          "item": "Keramik Lantai 40x40 Putih",
+          "qty": 200,
+          "uom": "BOX",
+          "unit_price": 52000
+        },
+        {
+          "line_no": 2,
+          "item": "Keramik Lantai 40x40 Abu",
+          "qty": 150,
+          "uom": "BOX",
+          "unit_price": 52000
+        }
       ]
     }
   },
@@ -38,19 +72,36 @@
     "po": {
       "doc_number": "PO-2026-0202",
       "items": [
-        { "line_no": 1, "item": "Lampu LED 18W", "qty": 300, "uom": "PCS", "unit_price": 45000 }
+        {
+          "line_no": 1,
+          "item": "Lampu LED 18W",
+          "qty": 300,
+          "uom": "PCS",
+          "unit_price": 45000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2026-0202",
       "items": [
-        { "line_no": 1, "item": "Lampu LED 18W", "qty": 300, "uom": "PCS" }
+        {
+          "line_no": 1,
+          "item": "Lampu LED 18W",
+          "qty": 300,
+          "uom": "PCS"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0202",
       "items": [
-        { "line_no": 1, "item": "Lampu LED 18W", "qty": 300, "uom": "PCS", "unit_price": 47000 }
+        {
+          "line_no": 1,
+          "item": "Lampu LED 18W",
+          "qty": 300,
+          "uom": "PCS",
+          "unit_price": 47000
+        }
       ]
     }
   },
@@ -64,19 +115,36 @@
     "po": {
       "doc_number": "PO-2026-0303",
       "items": [
-        { "line_no": 1, "item": "Besi Hollow 4x4 Galvanis", "qty": 500, "uom": "BATANG", "unit_price": 28000 }
+        {
+          "line_no": 1,
+          "item": "Besi Hollow 4x4 Galvanis",
+          "qty": 500,
+          "uom": "BATANG",
+          "unit_price": 28000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2026-0303",
       "items": [
-        { "line_no": 1, "item": "Besi Hollow 4x4 Galvanis", "qty": 480, "uom": "BATANG" }
+        {
+          "line_no": 1,
+          "item": "Besi Hollow 4x4 Galvanis",
+          "qty": 480,
+          "uom": "BATANG"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0303",
       "items": [
-        { "line_no": 1, "item": "Besi Hollow 4x4 Galvanis", "qty": 500, "uom": "BATANG", "unit_price": 28000 }
+        {
+          "line_no": 1,
+          "item": "Besi Hollow 4x4 Galvanis",
+          "qty": 500,
+          "uom": "BATANG",
+          "unit_price": 28000
+        }
       ]
     }
   },
@@ -102,13 +170,24 @@
     "grn": {
       "doc_number": "GRN-2026-0404",
       "items": [
-        { "line_no": 1, "item": "Cat Tembok 25kg Interior", "qty": 100, "uom": "pcs" }
+        {
+          "line_no": 1,
+          "item": "Cat Tembok 25kg Interior",
+          "qty": 100,
+          "uom": "pcs"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0404",
       "items": [
-        { "line_no": 1, "item": "Cat Tembok 25kg Interior", "qty": 100, "uom": "BOX", "unit_price": 185000 }
+        {
+          "line_no": 1,
+          "item": "Cat Tembok 25kg Interior",
+          "qty": 100,
+          "uom": "BOX",
+          "unit_price": 185000
+        }
       ]
     }
   },
@@ -122,19 +201,36 @@
     "po": {
       "doc_number": "PO-2026-0505",
       "items": [
-        { "line_no": 1, "item": "Kabel NYM 3x2.5mm 50m", "qty": 40, "uom": "ROLL", "unit_price": 95000 }
+        {
+          "line_no": 1,
+          "item": "Kabel NYM 3x2.5mm 50m",
+          "qty": 40,
+          "uom": "ROLL",
+          "unit_price": 95000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2026-0505",
       "items": [
-        { "line_no": 1, "item": "Kabel Putih 3x2.5mm 50m", "qty": 40, "uom": "ROLL" }
+        {
+          "line_no": 1,
+          "item": "Kabel Putih 3x2.5mm 50m",
+          "qty": 40,
+          "uom": "ROLL"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0505",
       "items": [
-        { "line_no": 1, "item": "Kabel Putih 3x2.5mm 50m", "qty": 40, "uom": "ROLL", "unit_price": 95000 }
+        {
+          "line_no": 1,
+          "item": "Kabel Putih 3x2.5mm 50m",
+          "qty": 40,
+          "uom": "ROLL",
+          "unit_price": 95000
+        }
       ]
     }
   },
@@ -148,21 +244,50 @@
     "po": {
       "doc_number": "PO-2026-0606",
       "items": [
-        { "line_no": 1, "item": "Genteng Metal Pasir 5m", "qty": 300, "uom": "LEMBAR", "unit_price": 62000 },
-        { "line_no": 2, "item": "Sekrup Baja 1 inch", "qty": 500, "uom": "PACK", "unit_price": 12000 }
+        {
+          "line_no": 1,
+          "item": "Genteng Metal Pasir 5m",
+          "qty": 300,
+          "uom": "LEMBAR",
+          "unit_price": 62000
+        },
+        {
+          "line_no": 2,
+          "item": "Sekrup Baja 1 inch",
+          "qty": 500,
+          "uom": "PACK",
+          "unit_price": 12000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2026-0606",
       "items": [
-        { "line_no": 1, "item": "Genteng Metal Pasir 5m", "qty": 300, "uom": "LEMBAR" }
+        {
+          "line_no": 1,
+          "item": "Genteng Metal Pasir 5m",
+          "qty": 300,
+          "uom": "LEMBAR"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0606",
       "items": [
-        { "line_no": 1, "item": "Genteng Metal Pasir 5m", "qty": 300, "uom": "LEMBAR", "unit_price": 62000 },
-        { "line_no": 2, "item": "Sekrup Baja 1 inch", "qty": 500, "uom": "PACK", "unit_price": 12000 }
+        {
+          "line_no": 1,
+          "item": "Genteng Metal Pasir 5m",
+          "qty": 300,
+          "uom": "LEMBAR",
+          "unit_price": 62000
+        },
+        {
+          "line_no": 2,
+          "item": "Sekrup Baja 1 inch",
+          "qty": 500,
+          "uom": "PACK",
+          "unit_price": 12000
+        }
       ]
     }
   },
@@ -177,19 +302,36 @@
     "po": {
       "doc_number": "PO-2026-0707",
       "items": [
-        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR", "unit_price": 78000 }
+        {
+          "line_no": 1,
+          "item": "Spandek Baja 0.35mm",
+          "qty": 250,
+          "uom": "LEMBAR",
+          "unit_price": 78000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2026-0707",
       "items": [
-        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR" }
+        {
+          "line_no": 1,
+          "item": "Spandek Baja 0.35mm",
+          "qty": 250,
+          "uom": "LEMBAR"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0345",
       "items": [
-        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR", "unit_price": 78000 }
+        {
+          "line_no": 1,
+          "item": "Spandek Baja 0.35mm",
+          "qty": 250,
+          "uom": "LEMBAR",
+          "unit_price": 78000
+        }
       ]
     }
   },
@@ -203,19 +345,36 @@
     "po": {
       "doc_number": "PO-2026-0808",
       "items": [
-        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR", "unit_price": 78000 }
+        {
+          "line_no": 1,
+          "item": "Spandek Baja 0.35mm",
+          "qty": 250,
+          "uom": "LEMBAR",
+          "unit_price": 78000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2026-0808",
       "items": [
-        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR" }
+        {
+          "line_no": 1,
+          "item": "Spandek Baja 0.35mm",
+          "qty": 250,
+          "uom": "LEMBAR"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0345",
       "items": [
-        { "line_no": 1, "item": "Spandek Baja 0.35mm", "qty": 250, "uom": "LEMBAR", "unit_price": 78000 }
+        {
+          "line_no": 1,
+          "item": "Spandek Baja 0.35mm",
+          "qty": 250,
+          "uom": "LEMBAR",
+          "unit_price": 78000
+        }
       ]
     }
   },
@@ -229,22 +388,36 @@
     "po": {
       "doc_number": "PO-2026-0912",
       "items": [
-        { "line_no": 1, "item": "Granito 60x60 Ice", "qty": 120, "uom": "DUS", "unit_price": 85000 },
-        { "line_no": 2, "item": "Homogeneous Tile 40x40 Grey", "qty": 80, "uom": "BOX", "unit_price": 42500 }
+        {
+          "line_no": 1,
+          "item": "Keramik 40x40 Putih (1 Dus = 6 keping)",
+          "qty": 50,
+          "uom": "Dus",
+          "unit_price": 60000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2026-0588",
       "items": [
-        { "line_no": 1, "item": "Granito 60x60 Ice", "qty": 118, "uom": "DUS" },
-        { "line_no": 2, "item": "Homogeneous Tile 40x40 Grey", "qty": 80, "uom": "BOX" }
+        {
+          "line_no": 1,
+          "item": "Keramik 40x40 Putih",
+          "qty": 280,
+          "uom": "keping"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0721",
       "items": [
-        { "line_no": 1, "item": "Granito 60x60 Ice", "qty": 120, "uom": "DUS", "unit_price": 85000 },
-        { "line_no": 2, "item": "Homogeneous Tile 40x40 Grey", "qty": 80, "uom": "BOX", "unit_price": 44500 }
+        {
+          "line_no": 1,
+          "item": "Keramik 40x40 Putih (1 Dus = 6 keping)",
+          "qty": 50,
+          "uom": "Dus",
+          "unit_price": 60000
+        }
       ]
     }
   },
@@ -258,22 +431,56 @@
     "po": {
       "doc_number": "PO-2026-1010",
       "items": [
-        { "line_no": 1, "item": "Tiner Industrial 5L", "qty": 60, "uom": "DRUM", "unit_price": 320000 },
-        { "line_no": 2, "item": "Kuas Roll 4 inch", "qty": 200, "uom": "PCS", "unit_price": 15000 }
+        {
+          "line_no": 1,
+          "item": "Tiner Industrial 5L",
+          "qty": 60,
+          "uom": "DRUM",
+          "unit_price": 320000
+        },
+        {
+          "line_no": 2,
+          "item": "Kuas Roll 4 inch",
+          "qty": 200,
+          "uom": "PCS",
+          "unit_price": 15000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2026-1010",
       "items": [
-        { "line_no": 1, "item": "Tiner Industrial 5L", "qty": 55, "uom": "DRUM" },
-        { "line_no": 2, "item": "Kuas Roll 4 inch", "qty": 200, "uom": "PCS" }
+        {
+          "line_no": 1,
+          "item": "Tiner Industrial 5L",
+          "qty": 55,
+          "uom": "DRUM"
+        },
+        {
+          "line_no": 2,
+          "item": "Kuas Roll 4 inch",
+          "qty": 200,
+          "uom": "PCS"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/1010",
       "items": [
-        { "line_no": 1, "item": "Tiner Industrial 5L", "qty": 60, "uom": "DRUM", "unit_price": 320000 },
-        { "line_no": 2, "item": "Kuas Roll 4 inch", "qty": 200, "uom": "PCS", "unit_price": 17000 }
+        {
+          "line_no": 1,
+          "item": "Tiner Industrial 5L",
+          "qty": 60,
+          "uom": "DRUM",
+          "unit_price": 320000
+        },
+        {
+          "line_no": 2,
+          "item": "Kuas Roll 4 inch",
+          "qty": 200,
+          "uom": "PCS",
+          "unit_price": 17000
+        }
       ]
     }
   },
@@ -287,19 +494,36 @@
     "po": {
       "doc_number": "PO-2026-1111",
       "items": [
-        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT", "unit_price": 1250000 }
+        {
+          "line_no": 1,
+          "item": "Pompa Air 1HP Shimizu",
+          "qty": 10,
+          "uom": "UNIT",
+          "unit_price": 1250000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2026-1111",
       "items": [
-        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT" }
+        {
+          "line_no": 1,
+          "item": "Pompa Air 1HP Shimizu",
+          "qty": 10,
+          "uom": "UNIT"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0910",
       "items": [
-        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT", "unit_price": 1250000 }
+        {
+          "line_no": 1,
+          "item": "Pompa Air 1HP Shimizu",
+          "qty": 10,
+          "uom": "UNIT",
+          "unit_price": 1250000
+        }
       ]
     }
   },
@@ -314,19 +538,36 @@
     "po": {
       "doc_number": "PO-2026-1111",
       "items": [
-        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT", "unit_price": 1250000 }
+        {
+          "line_no": 1,
+          "item": "Pompa Air 1HP Shimizu",
+          "qty": 10,
+          "uom": "UNIT",
+          "unit_price": 1250000
+        }
       ]
     },
     "grn": {
       "doc_number": "GRN-2025-1212",
       "items": [
-        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT" }
+        {
+          "line_no": 1,
+          "item": "Pompa Air 1HP Shimizu",
+          "qty": 10,
+          "uom": "UNIT"
+        }
       ]
     },
     "invoice": {
       "doc_number": "INV/2026/0919",
       "items": [
-        { "line_no": 1, "item": "Pompa Air 1HP Shimizu", "qty": 10, "uom": "UNIT", "unit_price": 1250000 }
+        {
+          "line_no": 1,
+          "item": "Pompa Air 1HP Shimizu",
+          "qty": 10,
+          "uom": "UNIT",
+          "unit_price": 1250000
+        }
       ]
     }
   }

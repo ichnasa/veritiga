@@ -78,10 +78,10 @@ All response examples below come from this bundle (values verified against a liv
 
 | Line | Item | PO | GRN | Invoice | Flag | Variance |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Granito 60x60 Ice | 120 DUS @ 85,000 | **118 DUS** | 120 DUS @ 85,000 | `QTY_VARIANCE` | Rp170,000 (= (120−118) × 85,000) |
-| 2 | Homogeneous Tile 40x40 Grey | 80 BOX @ 42,500 | 80 BOX | 80 BOX @ **44,500** | `PRICE_VARIANCE` | Rp160,000 (= (44,500−42,500) × 80) |
+| 1 | Keramik 40x40 Putih (1 Dus = 6 keping) | 50 Dus @ 60,000 | **280 keping** | 50 Dus @ 60,000 | `UOM_AND_QTY_SHORTAGE` (deterministic `UOM_MISMATCH`, agent-normalized) | Rp200,000 (= (50 − 280/6) × 60,000) |
 
-- PO total `13,600,000` · Invoice total `13,760,000` · Financial variance `330,000` (4.71% price delta > 1.0% tolerance; 1.67% qty delta > 0.0% tolerance) · Payable `13,430,000`.
+- PO total `3,000,000` · Invoice total `3,000,000` · Financial variance `200,000` (GRN 280 keping = 46.6667 Dus, shortage 3.3333 Dus) · Payable `2,800,000`.
+- The agent extracts the conversion factor from the item description (`1 Dus = 6 keping`) via `normalize_uom`; the reasoning and the conversion are recorded in `agent_traces` and `line_comparisons.agent_normalization_note`.
 
 ## Document Formats
 
@@ -92,7 +92,7 @@ All response examples below come from this bundle (values verified against a liv
   "doc_number": "PO-2026-0912",
   "vendor_name": "CV Keramik Indah",
   "items": [
-    { "line_no": 1, "item": "Granito 60x60 Ice", "qty": 120, "uom": "DUS", "unit_price": 85000 }
+    { "line_no": 1, "item": "Keramik 40x40 Putih (1 Dus = 6 keping)", "qty": 50, "uom": "Dus", "unit_price": 60000 }
   ]
 }
 ```
@@ -179,10 +179,10 @@ Summary list of all bundles, ordered by `created_at DESC, id ASC`.
     "grn_number": "GRN-2026-0588",
     "invoice_number": "INV/2026/0721",
     "status": "DISPUTED",
-    "po_total_idr": 13600000,
-    "invoice_total_idr": 13760000,
-    "financial_variance_idr": 330000,
-    "payable_amount_idr": 13430000,
+    "po_total_idr": 3000000,
+    "invoice_total_idr": 3000000,
+    "financial_variance_idr": 200000,
+    "payable_amount_idr": 2800000,
     "created_at": "2027-01-01T17:00:01.093285Z",
     "updated_at": "2027-01-01T17:00:01.195114Z"
   }
@@ -267,18 +267,18 @@ Run the pipeline. No request body.
 curl -X POST http://localhost:8000/api/bundles/BND-09/run
 ```
 
-**Response `200`** (BND-09: quantity and price variance → waiting for a human)
+**Response `200`** (BND-09: UoM mismatch escalated to the agent → waiting for a human)
 
 ```json
 {
   "bundle_id": "BND-09",
   "status": "WAITING_HITL",
-  "lines_total": 2,
-  "lines_flagged": 2,
-  "po_total_idr": 13600000,
-  "invoice_total_idr": 13760000,
-  "financial_variance_idr": 330000,
-  "payable_amount_idr": 13430000
+  "lines_total": 1,
+  "lines_flagged": 1,
+  "po_total_idr": 3000000,
+  "invoice_total_idr": 3000000,
+  "financial_variance_idr": 200000,
+  "payable_amount_idr": 2800000
 }
 ```
 
@@ -288,7 +288,7 @@ When the invoice matches an already paid invoice, the response instead carries `
 
 ## 6. GET /api/bundles/{bundle_id}
 
-Full bundle: metadata, line comparisons (`line_no ASC`), agent traces (`step_no ASC`), dispute draft, and the HITL decision (if any).
+Full bundle: metadata, line comparisons (`line_no ASC`), agent traces (`step_no ASC`), dispute draft, the HITL decision (if any), and the normalized source documents (`extracted_docs`, for trace-to-source evidence; raw upload wrappers that still need LLM extraction come back as `null` per doc type).
 
 ```bash
 curl http://localhost:8000/api/bundles/BND-09
@@ -305,69 +305,124 @@ curl http://localhost:8000/api/bundles/BND-09
   "grn_number": "GRN-2026-0588",
   "invoice_number": "INV/2026/0721",
   "status": "WAITING_HITL",
-  "po_total_idr": 13600000,
-  "invoice_total_idr": 13760000,
-  "financial_variance_idr": 330000,
-  "payable_amount_idr": 13430000,
+  "po_total_idr": 3000000,
+  "invoice_total_idr": 3000000,
+  "financial_variance_idr": 200000,
+  "payable_amount_idr": 2800000,
   "created_at": "2027-01-01T17:00:01.093285Z",
   "updated_at": "2027-01-01T17:00:01.137886Z",
-  "dispute_draft": "Kepada Yth. CV Keramik Indah,\n\nDengan ini kami sampaikan hasil pencocokan tiga arah (3-way match) atas dokumen berikut:\n- Purchase Order: PO-2026-0912\n- Goods Received Note: GRN-2026-0588\n- Invoice: INV/2026/0721\n\nDitemukan ketidaksesuaian pada item berikut:\n- Baris 1 (Granito 60x60 Ice): jumlah diterima kurang dari tagihan (PO: 120 DUS, GRN: 118, Invoice: 120, selisih nilai: Rp170.000)\n- Baris 2 (Homogeneous Tile 40x40 Grey): harga satuan tidak sesuai (PO: Rp42.500, Invoice: Rp44.500, selisih nilai: Rp160.000)\n\nNilai sesuai PO: Rp13.600.000; total invoice: Rp13.760.000; selisih: Rp330.000.\n\nSebagaimana ketentuan PO, mohon koreksi tagihan atau konfirmasi atas selisih di atas. Setelah koreksi diterima, kami akan memproses pembayaran sesuai jumlah barang yang diterima dan harga yang disepakati (indikasi nilai bayar: Rp13.430.000).\n\nHormat kami,\nTim Accounts Payable",
+  "dispute_draft": "Kepada Yth.\nCV Keramik Indah\n\nPerihal: Sengketa Tagihan Invoice INV/2026/0721\n\n… (formal letter; Baris 1: satuan berbeda Dus vs keping — GRN 280 keping / 6 = 46.6667 Dus; kekurangan 3.3333 Dus; Total selisih Rp200.000, usulan bayar Rp2.800.000)",
   "line_comparisons": [
     {
       "line_no": 1,
-      "item_po": "Granito 60x60 Ice",
-      "item_grn": "Granito 60x60 Ice",
-      "item_inv": "Granito 60x60 Ice",
-      "qty_po": 120.0,
-      "qty_grn": 118.0,
-      "qty_inv": 120.0,
-      "uom_po": "DUS",
-      "uom_grn": "DUS",
-      "uom_inv": "DUS",
-      "unit_price_po": 85000,
-      "unit_price_inv": 85000,
-      "variance_idr": 170000,
-      "flag_type": "QTY_VARIANCE",
-      "agent_normalization_note": null
-    },
-    {
-      "line_no": 2,
-      "item_po": "Homogeneous Tile 40x40 Grey",
-      "item_grn": "Homogeneous Tile 40x40 Grey",
-      "item_inv": "Homogeneous Tile 40x40 Grey",
-      "qty_po": 80.0,
-      "qty_grn": 80.0,
-      "qty_inv": 80.0,
-      "uom_po": "BOX",
-      "uom_grn": "BOX",
-      "uom_inv": "BOX",
-      "unit_price_po": 42500,
-      "unit_price_inv": 44500,
-      "variance_idr": 160000,
-      "flag_type": "PRICE_VARIANCE",
-      "agent_normalization_note": null
+      "item_po": "Keramik 40x40 Putih (1 Dus = 6 keping)",
+      "item_grn": "Keramik 40x40 Putih",
+      "item_inv": "Keramik 40x40 Putih (1 Dus = 6 keping)",
+      "qty_po": 50.0,
+      "qty_grn": 280.0,
+      "qty_inv": 50.0,
+      "uom_po": "Dus",
+      "uom_grn": "keping",
+      "uom_inv": "Dus",
+      "unit_price_po": 60000,
+      "unit_price_inv": 60000,
+      "variance_idr": 200000,
+      "flag_type": "UOM_AND_QTY_SHORTAGE",
+      "agent_normalization_note": "GRN 280 keping / 6 = 46.6667 Dus; kekurangan 3.3333 Dus terhadap invoice 50 Dus → selisih Rp200.000"
     }
   ],
   "agent_traces": [
     {
       "step_no": 1,
+      "tool_name": "normalize_uom",
+      "tool_input": {
+        "qty_po": 50.0,
+        "uom_po": "Dus",
+        "qty_grn": 280.0,
+        "uom_grn": "keping",
+        "qty_inv": 50.0,
+        "uom_inv": "Dus",
+        "unit_price_po": 60000,
+        "conversion_factor": 6.0
+      },
+      "tool_output": {
+        "converted_grn_qty": 46.6667,
+        "shortage_in_po_uom": 3.3333,
+        "variance_idr": 200000,
+        "normalization_note": "GRN 280 keping / 6 = 46.6667 Dus; kekurangan 3.3333 Dus terhadap invoice 50 Dus → selisih Rp200.000"
+      },
+      "reasoning": "Baris 1: satuan Dus vs keping; faktor konversi 6 dari deskripsi — GRN setara 46.6667 Dus, kekurangan 3.3333, selisih Rp200.000.",
+      "created_at": "2027-01-02T00:00:00.000000Z"
+    },
+    {
+      "step_no": 2,
       "tool_name": "draft_dispute",
       "tool_input": {
         "vendor_name": "CV Keramik Indah",
         "po_number": "PO-2026-0912",
         "grn_number": "GRN-2026-0588",
         "invoice_number": "INV/2026/0721",
-        "variance_idr": 330000,
-        "payable_amount_idr": 13430000,
-        "reason_summary": "Baris 1 (Granito 60x60 Ice): jumlah diterima 118 DUS < ditagih 120, selisih Rp170.000; Baris 2 (Homogeneous Tile 40x40 Grey): harga satuan PO Rp42.500 vs invoice Rp44.500, selisih Rp160.000."
+        "variance_idr": 200000,
+        "payable_amount_idr": 2800000,
+        "reason_summary": "Baris 1 (Keramik 40x40 Putih (1 Dus = 6 keping)): satuan berbeda Dus vs keping — GRN 280 keping / 6 = 46.6667 Dus; kekurangan 3.3333 Dus terhadap invoice 50 Dus → selisih Rp200.000."
       },
       "tool_output": {
-        "dispute_draft": "Kepada Yth.\nCV Keramik Indah\n\nPerihal: Sengketa Tagihan Invoice INV/2026/0721\n\n… (full formal letter with totals Rp330.000 / Rp13.430.000)"
+        "dispute_draft": "Kepada Yth.\nCV Keramik Indah\n\nPerihal: Sengketa Tagihan Invoice INV/2026/0721\n\n… (full formal letter with totals Rp200.000 / Rp2.800.000)"
       },
-      "reasoning": "Menyusun draf komplain kepada CV Keramik Indah: selisih Rp330.000, usulan bayar Rp13.430.000.",
-      "created_at": "2027-01-01T18:54:05.506686Z"
+      "reasoning": "Menyusun draf komplain kepada CV Keramik Indah: selisih Rp200.000, usulan bayar Rp2.800.000.",
+      "created_at": "2027-01-02T00:00:00.000000Z"
     }
   ],
+  "extracted_docs": {
+    "PO": {
+      "doc_number": "PO-2026-0912",
+      "vendor_name": "CV Keramik Indah",
+      "notes": null,
+      "total_idr": 3000000,
+      "confidence_score": 1.0,
+      "items": [
+        {
+          "line_no": 1,
+          "item_name": "Keramik 40x40 Putih (1 Dus = 6 keping)",
+          "qty": 50.0,
+          "uom": "Dus",
+          "unit_price_idr": 60000
+        }
+      ]
+    },
+    "GRN": {
+      "doc_number": "GRN-2026-0588",
+      "vendor_name": "CV Keramik Indah",
+      "notes": null,
+      "total_idr": 0,
+      "confidence_score": 1.0,
+      "items": [
+        {
+          "line_no": 1,
+          "item_name": "Keramik 40x40 Putih",
+          "qty": 280.0,
+          "uom": "keping",
+          "unit_price_idr": 0
+        }
+      ]
+    },
+    "INVOICE": {
+      "doc_number": "INV/2026/0721",
+      "vendor_name": "CV Keramik Indah",
+      "notes": null,
+      "total_idr": 3000000,
+      "confidence_score": 1.0,
+      "items": [
+        {
+          "line_no": 1,
+          "item_name": "Keramik 40x40 Putih (1 Dus = 6 keping)",
+          "qty": 50.0,
+          "uom": "Dus",
+          "unit_price_idr": 60000
+        }
+      ]
+    }
+  },
   "hitl_decision": null
 }
 ```
