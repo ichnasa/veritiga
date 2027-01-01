@@ -17,13 +17,13 @@ Integrasi akhir (D-10, semua PIC) dikerjakan di `main` setelah keempat branch me
 
 Stack: React 19 + Vite + TypeScript di `frontend/`; saat ini masih placeholder health-check (`src/App.tsx`). Kontrak API lengkap dengan contoh JSON (kasus BND-09): `docs/api-contract.md`. `VITE_API_URL` otomatis di-inject Render; lokal default `http://localhost:8000`.
 
-## D-07 — Layar 1 & 2: Dasbor & Unggah/Demo (tenggat 3 Jan)
+## D-07 — Layar 1 & 2: Dasbor & Unggah/Demo (tenggat 3 Jan) — SELESAI
 
-- [ ] Dasbor daftar bundel dari `GET /api/bundles`: total tagihan (invoice_total_idr), total risiko rupiah tertahan (agregasi bundel berstatus tertahan/blocked), badge status 7 nilai (lihat lifecycle di api-contract).
-- [ ] Halaman unggah 3 file (multipart: po_file, grn_file, invoice_file) + tombol pintasan "Load Sample Bundle" (field sample_bundle_id).
-- [ ] Bisa dikembangkan paralel memakai mock dari contoh JSON api-contract.md tanpa menunggu BE hidup.
+- [x] Dasbor daftar bundel dari `GET /api/bundles`: total tagihan (invoice_total_idr), total risiko rupiah tertahan (agregasi bundel berstatus tertahan/blocked), status 7 nilai (plain uppercase mono, lihat lifecycle di api-contract).
+- [x] Halaman unggah 3 file (multipart: po_file, grn_file, invoice_file) + tab pilihan sampel benchmark BND-01..BND-12 (field sample_bundle_id).
+- [x] Dikembangkan dengan fallback mock (BND-01/09/11) saat backend offline — lihat `src/lib/mockData.ts`.
 
-DoD: dua layar render dengan data live/mock; badge & angka benar; `npm run build` lolos.
+DoD tercapai: dua layar render dengan data live/mock; angka benar; `npm run build` lolos (tsc 0 error). Layar 3 (D-08) juga sudah terbangun di sesi yang sama: Perbandingan 3-Way, panel Agent Trace (accordion + blok JSON), editor draf dispute, 3 tombol keputusan HITL, dan output keputusan (timestamp + tautan Unduh PDF).
 
 ## D-08 — Layar 3: Investigasi 3-Way Match & Gerbang HITL (tenggat 4 Jan)
 
