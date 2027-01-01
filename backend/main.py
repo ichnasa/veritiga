@@ -48,7 +48,15 @@ ACTION_TO_STATUS = {
 }
 UNKNOWN_VENDOR_NAME = "Unknown Vendor"
 
-ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+_raw_origins = os.environ.get("ALLOWED_ORIGINS", "").strip()
+if not _raw_origins:
+    # Local dev default; production sets ALLOWED_ORIGINS explicitly
+    # (render.yaml uses "*" for the public, auth-free competition demo).
+    _raw_origins = "http://localhost:5173,http://127.0.0.1:5173"
+if _raw_origins == "*":
+    ALLOWED_ORIGINS = ["*"]
+else:
+    ALLOWED_ORIGINS = [o.strip() for o in _raw_origins.split(",") if o.strip()]
 
 
 # --------------------------------------------------------------------------- #
@@ -209,7 +217,8 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_methods=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "OPTIONS"],
     allow_headers=["*"],
 )
 
