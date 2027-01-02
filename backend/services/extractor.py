@@ -23,6 +23,9 @@ import os
 import re
 from typing import Any
 
+import pymupdf
+import httpx
+import openai
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -156,27 +159,71 @@ def _validate(doc_type: str, candidate: dict) -> dict:
 
 _PDF_MAGIC = b"%PDF"
 _IMAGE_MAGIC = (b"\x89PNG", b"\xff\xd8\xff")
+_MIN_PDF_TEXT_CHARS = 40
+_MAX_PDF_VISION_PAGES = 5
 
 
 def _looks_like_image(raw: bytes) -> bool:
     return any(raw.startswith(magic) for magic in _IMAGE_MAGIC)
 
 
+def _is_pdf(raw: bytes, filename: str | None, content_type: str | None) -> bool:
+    return (
+        raw.startswith(_PDF_MAGIC)
+        or (content_type or "").lower() == "application/pdf"
+        or (filename or "").lower().endswith(".pdf")
+    )
+
+
+def _extract_pdf_locally(raw: bytes) -> tuple[str, list[bytes]]:
+    """Extract PDF text locally first; fall back to PNG page renders for scans."""
+    try:
+        doc = pymupdf.open(stream=raw, filetype="pdf")
+    except Exception as exc:
+        raise ExtractionError(f"File PDF rusak atau tidak dapat dibaca: {exc}") from exc
+
+    try:
+        if doc.page_count == 0:
+            raise ExtractionError("File PDF kosong (0 halaman).")
+        pages_text = [page.get_text("text") for page in doc]
+        combined_text = "\n\n".join(pages_text).strip()
+        if len(re.sub(r"\s+", "", combined_text)) >= _MIN_PDF_TEXT_CHARS:
+            return combined_text, []
+
+        # Scanned/image-only PDF: render pages to PNG for vision fallback.
+        png_pages: list[bytes] = []
+        for page in doc[:_MAX_PDF_VISION_PAGES]:
+            pix = page.get_pixmap(dpi=150)
+            png_pages.append(pix.tobytes("png"))
+        if not png_pages:
+            raise ExtractionError("File PDF tidak memiliki konten yang dapat diekstrak.")
+        return "", png_pages
+    except ExtractionError:
+        raise
+    except Exception as exc:
+        raise ExtractionError(f"Gagal memproses halaman PDF: {exc}") from exc
+    finally:
+        doc.close()
+
+
+def _image_block(raw: bytes, mime_type: str = "image/png") -> dict:
+    return {
+        "type": "image",
+        "source_type": "base64",
+        "data": base64.b64encode(raw).decode("ascii"),
+        "mime_type": mime_type,
+    }
+
+
 def _content_block(raw: bytes, filename: str | None, content_type: str | None) -> dict:
-    """Build the LangChain multimodal content block for the raw payload."""
-    encoded = base64.b64encode(raw).decode("ascii")
+    """Build the LangChain multimodal content block for an image payload."""
     if (content_type or "").startswith("image/") or _looks_like_image(raw):
-        return {
-            "type": "image",
-            "source_type": "base64",
-            "data": encoded,
-            "mime_type": content_type or "image/png",
-        }
-    mime = content_type or ("application/pdf" if raw.startswith(_PDF_MAGIC) else "application/octet-stream")
+        return _image_block(raw, content_type or "image/png")
+    mime = content_type or "application/octet-stream"
     return {
         "type": "file",
         "source_type": "base64",
-        "data": encoded,
+        "data": base64.b64encode(raw).decode("ascii"),
         "mime_type": mime,
     }
 
@@ -195,26 +242,45 @@ def _extract_with_opencode(
             "raw document extraction requires an OpenAI-compatible LLM API."
         )
 
+    if _is_pdf(raw, filename, content_type):
+        pdf_text, png_pages = _extract_pdf_locally(raw)
+        if pdf_text:
+            logger.info("PDF %s extracted locally (%d chars); sending text-only to LLM.", filename or doc_type, len(pdf_text))
+            human_content: Any = f"Extract this {doc_type} document from the text below:\n\n{pdf_text}"
+        else:
+            logger.info("PDF %s has minimal text; falling back to vision on %d rendered PNG page(s).", filename or doc_type, len(png_pages))
+            human_content = [
+                {"type": "text", "text": f"Extract this {doc_type} document."},
+                *[_image_block(page_png, "image/png") for page_png in png_pages],
+            ]
+    else:
+        human_content = [
+            {"type": "text", "text": f"Extract this {doc_type} document."},
+            _content_block(raw, filename, content_type),
+        ]
+
     messages = [
         SystemMessage(content=_SYSTEM_PROMPT.format(doc_type=doc_type)),
-        HumanMessage(content=[
-            {
-                "type": "text",
-                "text": f"Extract this {doc_type} document.",
-            },
-            _content_block(raw, filename, content_type),
-        ]),
+        HumanMessage(content=human_content),
     ]
     # Function calling keeps the request OpenAI-compatible across providers
     # (the json_schema method needs newer response-format support).
-    structured_llm = get_llm().with_structured_output(
+    structured_llm = get_llm(timeout=25.0, max_retries=1).with_structured_output(
         ExtractedDocument, method="function_calling"
     )
     config: dict[str, Any] = {"callbacks": [handler]} if handler is not None else {}
     try:
         result = structured_llm.invoke(messages, config=config)
+    except (httpx.TimeoutException, openai.APITimeoutError) as exc:
+        raise ExtractionError(
+            f"Ekstraksi dokumen {doc_type} timeout setelah 25 detik. Silakan coba lagi."
+        ) from exc
     except Exception as exc:
-        raise ExtractionError(f"OpenCode extraction for {doc_type} failed: {exc}") from exc
+        if "timed out" in str(exc).lower() or "timeout" in str(exc).lower():
+            raise ExtractionError(
+                f"Ekstraksi dokumen {doc_type} timeout setelah 25 detik. Silakan coba lagi."
+            ) from exc
+        raise ExtractionError(f"Ekstraksi dokumen {doc_type} gagal: {exc}") from exc
 
     if not isinstance(result, ExtractedDocument):
         raise ExtractionError(

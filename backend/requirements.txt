@@ -3,6 +3,7 @@ uvicorn[standard]
 pydantic
 python-multipart
 python-dotenv
+pymupdf
 psycopg[binary]
 openai
 langchain-core
