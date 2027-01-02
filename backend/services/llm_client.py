@@ -95,10 +95,11 @@ def get_llm_config() -> tuple[str | None, str | None, str | None]:
     return api_key, base_url, model
 
 
-def get_llm() -> ChatOpenAI:
+def get_llm(timeout: float = 25.0, max_retries: int = 1) -> ChatOpenAI:
     """ChatOpenAI pointed at the configured OpenAI-compatible API (temperature 0)."""
     api_key, base_url, model = get_llm_config()
     base_url = base_url or ""
+    reasoning_effort = os.getenv("LLM_REASONING_EFFORT") or None
     default_headers = (
         {"x-opencode-session": "veritiga-session"}
         if "opencode.ai" in base_url
@@ -109,8 +110,14 @@ def get_llm() -> ChatOpenAI:
         base_url=base_url,
         model=model,
         temperature=0,
+        timeout=timeout,
+        max_retries=max_retries,
+        reasoning_effort=reasoning_effort,
         default_headers=default_headers,
-        http_client=httpx.Client(transport=_ToolExtraContentTransport()),
+        http_client=httpx.Client(
+            transport=_ToolExtraContentTransport(),
+            timeout=timeout,
+        ),
     )
 
 
